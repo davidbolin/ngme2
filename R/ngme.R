@@ -22,7 +22,9 @@
 #'   }
 #' @param prior_beta prior specification for fixed effects (`beta`), created by
 #'   \code{prior_*()} or \code{priors(...)}.
-#' @param start  starting ngme object (usually object from last fit)
+#' @param start fitted ngme object used for initialization. When continuing
+#'   chains in different NIG coordinates, each chain starts at its previous
+#'   model-scale parameters and records a fresh trajectory.
 #' @param debug  toggle debug mode
 #'
 #' @return random effects (for different replicate) + models(fixed effects, measuremnt noise, and latent process)
@@ -265,6 +267,11 @@ ngme <- function(
 
   continue_chains <- if (is.null(control_opt$continue_chains)) TRUE else
     isTRUE(control_opt$continue_chains)
+  same_model <- inherits(start, "ngme") && .same_model_for_traj(start, ngme_model)
+  if (inherits(start, "ngme")) {
+    old_coords <- ngme_nig_blocks(start$replicates[[1]])
+    new_coords <- ngme_nig_blocks(ngme_model$replicates[[1]])
+  }
   if (inherits(start, "ngme") && continue_chains) {
     # Suppress the cold-start dispersion for every warm start, whether or not
     # the previous fit carried per-chain parameters.
@@ -272,6 +279,13 @@ ngme <- function(
     cp <- attr(start, "chain_params")
     if (is.matrix(cp) && nrow(cp) >= 1) {
       if (ncol(cp) == ngme_model$n_params) {
+        if (!identical(old_coords, new_coords)) {
+          if (!same_model) {
+            stop("Cannot continue chains across different models and NIG coordinates. ",
+                 "Use continue_chains = FALSE to start from the fitted values.")
+          }
+          cp <- ngme_recode_chain_params(cp, old_coords, new_coords)
+        }
         n_ch <- control_opt$n_parallel_chain
         # fewer chains stored than requested: recycle, so the extra chains still
         # start from real fitted states rather than from jitter
@@ -381,8 +395,10 @@ ngme <- function(
       # backwards when the range is empty and would hand the component a bogus
       # out-of-range row plus a row belonging to its neighbour.
       # Continue the trajectory ONLY when this fit continues the same model.
-      continue_ok <- inherits(start, "ngme") &&
-        .same_model_for_traj(start, ngme_model)
+      # Raw trajectories from different coordinate systems cannot be appended.
+      # A sampling helper always owns a fresh path, including its initial state.
+      continue_ok <- same_model && identical(old_coords, new_coords) &&
+        !isTRUE(control_opt$fixed_length_sampling)
       idx <- 0
       for (i in seq_along(ngme_model$replicates[[1]]$models)) {
         n_params <- ngme_model$replicates[[1]]$models[[i]]$n_params
@@ -556,9 +572,8 @@ ngme <- function(
   if (!identical(length(p$models), length(n$models))) return(FALSE)
   if (!identical(length(p$feff), length(n$feff))) return(FALSE)
   if (!identical(p$noise$noise_type, n$noise$noise_type)) return(FALSE)
-  sig <- function(m) vapply(m, function(x)
-    paste(x$model, x$noise_type, x$noise$noise_type, x$n_params, x$name,
-          sep = "|"), character(1))
+  sig <- function(m) lapply(m, function(x)
+    list(x$model, x$noise_type, x$noise$noise_type, x$n_params, x$name))
   identical(sig(p$models), sig(n$models))
 }
 
@@ -664,6 +679,84 @@ ngme_nig_std_to_native <- function(t, mode) {
   }
   sigma <- sm / sqrt(1 + zeta^2 * eta)
   rbind(zeta * sigma, log(sigma), -log(eta))
+}
+
+ngme_nig_native_to_std <- function(native, mode) {
+  log_sigma <- native[2L, ]
+  log_eta <- -native[3L, ]
+  zeta <- native[1L, ] / exp(log_sigma)
+  zstar <- zeta * exp(log_eta / 2)
+  log_sd <- log_sigma + log1p(zstar^2) / 2
+  if (mode == 1L) return(rbind(log_sd, zeta, log_eta))
+  # xi = 1 / (1 + |tanh(asinh(zstar))|).
+  w <- asinh(zstar)
+  rbind(log_sd, if (mode == 3L) w else zstar, log_eta + 2 * log1p(abs(tanh(w))))
+}
+
+# These are the eligibility checks and parameter offsets used by
+# Latent::nig_std_active() and BlockModel::merr_nig_mode() in 1.0.1 fits.
+ngme_has_free_nig_triple <- function(noise) {
+  isTRUE(noise$n_theta_mu == 1L) && isTRUE(noise$n_theta_sigma == 1L) &&
+    isTRUE(noise$n_theta_nu == 1L) && !any(noise$fix_theta_mu, noise$fix_theta_sigma,
+                                           noise$fix_theta_nu) &&
+    !isTRUE(noise$nu_lower_bound != 0)
+}
+
+ngme_latent_nig_rows <- function(latent) {
+  if (length(latent$noise_type) &&
+      latent$noise_type[1L] %in% c("nig", "normal_nig") &&
+      ngme_has_free_nig_triple(latent$noise)) {
+    return(length(latent$theta_K) + seq_len(3L))
+  }
+  integer()
+}
+
+ngme_latent_traj <- function(latent, mode) {
+  traj <- attr(latent, "lat_traj")
+  if (is.null(traj) || is.null(mode) || mode == 0L) return(traj)
+  rows <- ngme_latent_nig_rows(latent)
+  if (!length(rows)) return(traj)
+  lapply(traj, function(chain) {
+    chain <- as.matrix(chain)
+    chain[rows, ] <- ngme_nig_std_to_native(chain[rows, , drop = FALSE], mode)
+    chain
+  })
+}
+
+# Named by the first optimizer coordinate of each standardized triple.
+ngme_nig_blocks <- function(block) {
+  mode <- block$control_ngme$nig_param_std
+  blocks <- integer()
+  if (is.null(mode) || mode == 0L) return(blocks)
+  offset <- 0L
+  for (latent in block$models) {
+    rows <- ngme_latent_nig_rows(latent)
+    if (length(rows)) blocks[as.character(offset + rows[1L])] <- as.integer(mode)
+    offset <- offset + latent$n_params
+  }
+  noise <- block$noise
+  if (identical(noise$noise_type, "nig") && ngme_has_free_nig_triple(noise) &&
+      !isTRUE(noise$corr_measurement) && length(noise$theta_sigma) == 1L &&
+      all(vapply(list(noise$B_mu, noise$B_sigma, noise$B_nu),
+                 function(b) all(abs(b - 1) <= 1e-12), logical(1)))) {
+    blocks[as.character(offset + 1L)] <- as.integer(mode)
+  }
+  blocks
+}
+
+ngme_recode_chain_params <- function(params, old, new) {
+  for (key in union(names(old), names(new))) {
+    source <- unname(old[key])
+    target <- unname(new[key])
+    if (identical(source, target)) next
+    cols <- as.integer(key) + 0:2
+    coords <- t(params[, cols, drop = FALSE])
+    if (!is.na(source)) coords <- ngme_nig_std_to_native(coords, source)
+    if (!is.na(target)) coords <- ngme_nig_native_to_std(coords, target)
+    if (any(!is.finite(coords))) stop("Non-finite NIG coordinates at a chain start.")
+    params[, cols] <- t(coords)
+  }
+  params
 }
 
 # use estimate result to update ngme object

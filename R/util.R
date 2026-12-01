@@ -1162,6 +1162,7 @@ get_noise_param <- function(noise, prefix) {
 
   if (is_stationary(B)) {
     value <- if (prefix == "mu") theta else exp(theta)
+    if (prefix == "nu") value <- value + (noise$nu_lower_bound %||% 0)
   } else {
     value <- theta
   }

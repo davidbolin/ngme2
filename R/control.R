@@ -530,29 +530,8 @@ control_opt <- function(
   # only way to set that. `n_batch` survives below as a DERIVED count -- how
   # many checkpoints a run will have -- which sizes the diagnostic buffers and
   # bounds the trend window; it is no longer something a caller sets.
-  # Deprecation notices fire once per session: a fit is often called in a loop,
-  # and a warning repeated hundreds of times buries whatever else is reported.
-  .warn_once <- function(...) {
-    if (!isTRUE(getOption("ngme2.n_batch_deprecated_warned", FALSE))) {
-      options(ngme2.n_batch_deprecated_warned = TRUE)
-      warning(..., call. = FALSE)
-    }
-  }
   if (!is.null(n_batch)) {
-    # Deprecated, and NOT translated into iters_per_check. It set the interval
-    # as a division of the iteration budget, so raising `iterations` silently
-    # checked less often and a run sat past its convergence point; honouring it
-    # would preserve exactly the behaviour it is deprecated for. The explicit
-    # iters_per_check wins if one was given, otherwise the default applies.
-    if (!missing(iters_per_check)) {
-      .warn_once("n_batch is deprecated and was ignored in favour of ",
-                 "iters_per_check = ", iters_per_check, ".")
-    } else {
-      .warn_once("n_batch is deprecated and was IGNORED; the convergence ",
-                 "checks now run every iters_per_check = ", iters_per_check,
-                 " iterations regardless of `iterations`. Pass ",
-                 "iters_per_check to choose the interval.")
-    }
+    warn_deprecated_n_batch(iters_per_check, explicit_interval = !missing(iters_per_check))
   }
   stopifnot(
     "iters_per_check must be a positive whole number" =
@@ -997,4 +976,18 @@ update_control_ngme <- function(control_ngme, control_opt) {
   control_ngme$fisher_refresh_every <- control_opt$fisher_refresh_every
 
   control_ngme
+}
+
+warn_deprecated_n_batch <- function(iters_per_check, explicit_interval) {
+  if (isTRUE(getOption("ngme2.n_batch_deprecated_warned", FALSE))) return(invisible())
+  options(ngme2.n_batch_deprecated_warned = TRUE)
+  if (explicit_interval) {
+    warning("n_batch is deprecated and was ignored in favour of ",
+            "iters_per_check = ", iters_per_check, ".", call. = FALSE)
+  } else {
+    warning("n_batch is deprecated and was IGNORED; the convergence ",
+            "checks now run every iters_per_check = ", iters_per_check,
+            " iterations regardless of `iterations`. Pass ",
+            "iters_per_check to choose the interval.", call. = FALSE)
+  }
 }

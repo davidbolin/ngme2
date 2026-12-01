@@ -508,12 +508,16 @@ compute_ngme_CI <- compute_ngme_ci
 #'
 #' Run one additional SGLD stage (warm-started from an existing `ngme` fit),
 #' then extract posterior-like samples from stored trajectories.
+#' Each chain stores its initial state followed by one state per SGLD update.
+#' Burn-in and thinning index only this sampling run. With `thinning = 1`,
+#' each chain returns `iterations + 1 - burnin_iter` states. Optimization
+#' stopping rules and the polish phase are disabled for this helper.
 #'
 #' @param fit existing fitted `ngme` object (can be obtained with any optimizer).
-#' @param iterations optimization iterations for the SGLD stage.
+#' @param iterations number of updates for each SGLD chain.
 #' @param optimizer optimizer for the sampling stage; must be `sgld(...)`.
 #' @param burnin burn-in iterations before optimization.
-#' @param n_batch number of optimization checkpoints.
+#' @param n_batch deprecated checkpoint count. Use `iters_per_check` in `...`.
 #' @param n_parallel_chain number of parallel chains.
 #' @param alpha polynomial schedule exponent used by `poly_decay(alpha, t0)`.
 #' @param t0 non-negative schedule offset.
@@ -535,10 +539,11 @@ compute_ngme_CI <- compute_ngme_ci
 #' @param combine_chains logical; if `TRUE`, return one combined data.frame,
 #'   otherwise return one data.frame per chain.
 #' @param control_opt optional pre-built `control_opt` object for the SGLD
-#'   stage. If supplied, it is used directly (with `store_traj` forced to
-#'   `TRUE`).
+#'   stage. Its iteration budget, optimizer and coordinate setting are used.
+#'   Sampling always stores a fresh trajectory and runs the full budget.
 #' @param ... additional arguments forwarded to [control_opt()] when
-#'   `control_opt` is `NULL`.
+#'   `control_opt` is `NULL`. By default `nig_param_std` is inherited from
+#'   `fit`. An explicit change preserves each continued chain's model-scale start.
 #'
 #' @return A data.frame (or list of data.frames) from [ngme_sgld_samples()]
 #' with extra attributes `refit`, `refit_control_opt`, and `refit_source`.
@@ -548,7 +553,7 @@ compute_ngme_sgld_samples <- function(
     iterations = 4000,
     optimizer = sgld(stepsize = 0.01, temperature = 1),
     burnin = 100,
-    n_batch = 20,
+    n_batch = NULL,
     n_parallel_chain = 4,
     alpha = 0.6,
     t0 = 10,
@@ -602,6 +607,7 @@ compute_ngme_sgld_samples <- function(
           n_batch = n_batch,
           n_parallel_chain = n_parallel_chain,
           store_traj = TRUE,
+          nig_param_std = fit$replicates[[1]]$control_ngme$nig_param_std %||% 0L,
           trend_std_conv_check = FALSE,
           R_hat_conv_check = FALSE,
           stepsize_control = poly_decay(
@@ -622,6 +628,9 @@ compute_ngme_sgld_samples <- function(
       "When `control_opt` is supplied, extra `...` arguments are not used." =
         length(dots) == 0
     )
+    if (!is.null(n_batch)) {
+      warn_deprecated_n_batch(control_opt$iters_per_check, explicit_interval = TRUE)
+    }
   }
 
   stopifnot(
@@ -629,14 +638,8 @@ compute_ngme_sgld_samples <- function(
       identical(control_opt$sgd_method, "sgld")
   )
 
-  if (isTRUE(control_opt$trend_std_conv_check) ||
-    isTRUE(control_opt$R_hat_conv_check)) {
-    warning(
-      "Convergence diagnostics are enabled in `control_opt`; early stopping may reduce fixed-iteration sampling consistency.",
-      call. = FALSE
-    )
-  }
-
+  control_opt$fixed_length_sampling <- TRUE
+  control_opt$polish_iterations <- 0L
   control_opt$stepsize_schedule_burnin_iter <- as.integer(round(burnin_iter))
   control_opt$store_traj <- TRUE
 
@@ -1100,7 +1103,7 @@ print.summary.ngme_batch_ci <- function(x, ...) {
   latent_names <- names(ngme_rep$models)
   parts <- lapply(latent_names, function(lat_name) {
     latent <- ngme_rep$models[[lat_name]]
-    traj <- attr(latent, "lat_traj")
+    traj <- ngme_latent_traj(latent, if (apply_transform) ngme_rep$control_ngme$nig_param_std)
     stopifnot(
       "Please run ngme() with store_traj=TRUE before using ngme_batch_ci()." =
         !is.null(traj)

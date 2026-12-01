@@ -467,8 +467,10 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
   int stepsize_decay_bad_epochs = 0;
 
   // Enable convergence only when at least one diagnostic is requested.
-  const bool param_conv_check =
-      trend_std_conv_check || R_hat_conv_check || stationarity_mode;
+  const bool fixed_length_sampling = control_opt.containsElementNamed("fixed_length_sampling") &&
+                                     Rcpp::as<bool>(control_opt["fixed_length_sampling"]);
+  const bool param_conv_check = !fixed_length_sampling &&
+      (trend_std_conv_check || R_hat_conv_check || stationarity_mode);
   const bool any_conv_check = param_conv_check;
 
   while (steps < iterations && !all_converge) {

@@ -9,7 +9,7 @@ compute_ngme_sgld_samples(
   iterations = 4000,
   optimizer = sgld(stepsize = 0.01, temperature = 1),
   burnin = 100,
-  n_batch = 20,
+  n_batch = NULL,
   n_parallel_chain = 4,
   alpha = 0.6,
   t0 = 10,
@@ -29,13 +29,13 @@ compute_ngme_sgld_samples(
 \arguments{
 \item{fit}{existing fitted `ngme` object (can be obtained with any optimizer).}
 
-\item{iterations}{optimization iterations for the SGLD stage.}
+\item{iterations}{number of updates for each SGLD chain.}
 
 \item{optimizer}{optimizer for the sampling stage; must be `sgld(...)`.}
 
 \item{burnin}{burn-in iterations before optimization.}
 
-\item{n_batch}{number of optimization checkpoints.}
+\item{n_batch}{deprecated checkpoint count. Use `iters_per_check` in `...`.}
 
 \item{n_parallel_chain}{number of parallel chains.}
 
@@ -70,11 +70,12 @@ inherit the value from `fit`.}
 otherwise return one data.frame per chain.}
 
 \item{control_opt}{optional pre-built `control_opt` object for the SGLD
-stage. If supplied, it is used directly (with `store_traj` forced to
-`TRUE`).}
+stage. Its iteration budget, optimizer and coordinate setting are used.
+Sampling always stores a fresh trajectory and runs the full budget.}
 
 \item{...}{additional arguments forwarded to [control_opt()] when
-`control_opt` is `NULL`.}
+`control_opt` is `NULL`. By default `nig_param_std` is inherited from
+`fit`. An explicit change preserves each continued chain's model-scale start.}
 }
 \value{
 A data.frame (or list of data.frames) from [ngme_sgld_samples()]
@@ -83,4 +84,8 @@ with extra attributes `refit`, `refit_control_opt`, and `refit_source`.
 \description{
 Run one additional SGLD stage (warm-started from an existing `ngme` fit),
 then extract posterior-like samples from stored trajectories.
+Each chain stores its initial state followed by one state per SGLD update.
+Burn-in and thinning index only this sampling run. With `thinning = 1`,
+each chain returns `iterations + 1 - burnin_iter` states. Optimization
+stopping rules and the polish phase are disabled for this helper.
 }

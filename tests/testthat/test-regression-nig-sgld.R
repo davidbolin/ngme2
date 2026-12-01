@@ -228,7 +228,7 @@ test_that("both trajectory accessors report the same latent NIG model parameters
 test_that("batch inference propagates the joint NIG map and its cross-covariances", {
   fit <- sgld_test_fit(3L)
   # Closed-form mode-3 model parameters and Jacobian independent of the
-  # package's numerical Delta-method calculation.
+  # batch-estimation code and its native-to-model Jacobian composition.
   reference <- function(x) {
     sd <- exp(x[2])
     psi <- tanh(x[3])
@@ -267,6 +267,133 @@ test_that("batch inference propagates the joint NIG map and its cross-covariance
       expect_equal(unname(cr$covariance), unname(chain$J %*% ref$covariance %*% t(chain$J)))
       expect_equal(unname(cr$batch_means),
                    unname(t(apply(ref$batch_means, 1, function(x) reference(x)$est))))
+    }
+  }
+})
+
+test_that("near-zero NIG skewness retains its contribution to nu uncertainty", {
+  for (mode in 2:3) {
+    fit <- sgld_test_fit(mode)
+    for (skew in c(-1e-8, 1e-8, 0)) {
+      latent <- fit$replicates[[1]]$models$ar
+      path <- lapply(attr(latent, "lat_traj"), function(x) {
+        x[2:4, ] <- 0
+        x[3, ] <- skew + c(-1, 1, rep(0, 7)) / 1024
+        x
+      })
+      attr(fit$replicates[[1]]$models$ar, "lat_traj") <- path
+      raw <- ngme_batch_ci(fit, "ar", M = 2, drop_burnin = FALSE, apply_transform = FALSE)
+      ci <- ngme_batch_ci(fit, "ar", M = 2, drop_burnin = FALSE)
+      expect_gt(raw$covariance[3, 3], 0)
+      if (skew == 0) {
+        expect_equal(raw$estimates[[3]], 0)
+        expect_true(all(is.na(ci$conf_int["nu", ])))
+        expect_true(all(is.finite(ci$conf_int["mu", ])))
+        expect_equal(ci$estimates[["nu"]], 1)
+      } else {
+        w <- if (mode == 3L) skew else asinh(skew)
+        dw <- if (mode == 3L) 1 else 1 / sqrt(1 + skew^2)
+        dnu <- 2 * (1 + abs(tanh(w))) * sign(w) * dw / cosh(w)^2
+        expect_equal(ci$covariance[4, 4] / raw$covariance[3, 3], dnu^2)
+        dsigma <- -tanh(w) * dw / cosh(w)
+        expect_equal(ci$covariance[4, 3] / raw$covariance[3, 3], dnu * dsigma,
+                     tolerance = 1e-8)
+        expect_equal(sign(ci$covariance[2, 4]), sign(skew))
+      }
+    }
+  }
+})
+
+test_that("fixed-length SGLD uses measured drift for trend-triggered step sizes", {
+  withr::local_seed(72)
+  d <- data.frame(y = rnorm(25))
+  fit <- ngme(y ~ 1, data = d, control_opt = control_opt(
+    optimizer = adam(stepsize = 0.001), iterations = 4, burnin = 0, seed = 8,
+    n_parallel_chain = 2, polish_iterations = 0, warn_no_convergence = FALSE))
+  run <- function(gamma, limit, checks) {
+    samples <- compute_ngme_sgld_samples(fit, control_opt = control_opt(
+      optimizer = sgld(stepsize = 1e-4), iterations = 100, burnin = 0, seed = 27,
+      stepsize_control = stepsize_control(decay = stepsize_decay("trend", gamma = gamma)),
+      n_parallel_chain = 2, iters_per_check = 5, n_min_batch = 2, n_slope_check = 3,
+      trend_std_conv_check = checks, R_hat_conv_check = checks, conv_criterion = "drift",
+      trend_rel_lim = limit, max_R_hat = 0, warn_no_convergence = FALSE))
+    expect_identical(samples$.iter, rep(1:101, 2))
+    as.matrix(samples[, -(1:3), drop = FALSE])
+  }
+  for (checks in c(FALSE, TRUE)) {
+    mild <- run(0.9, 1e8, checks)
+    strong <- run(0.1, 1e8, checks)
+    before <- rep(1:101 <= 16, 2)
+    expect_equal(mild[before, ], strong[before, ])
+    expect_gt(max(abs(mild - strong)), 1e-5)
+  }
+  expect_equal(run(0.1, 0, FALSE), run(0.9, 0, FALSE))
+})
+
+nu_restart <- function(bound, chains, old = NULL) {
+  d <- data.frame(y = sin(1:16))
+  ngme(y ~ 1, data = d, family = noise_nig(nu = bound + 2, nu_lower_bound = bound),
+    start = old, control_opt = control_opt(optimizer = adam(stepsize = 1e-5),
+      iterations = 2, burnin = 0, seed = 27, nig_param_std = 0L,
+      n_parallel_chain = chains, polish_iterations = 0, warn_no_convergence = FALSE))
+}
+
+test_that("only selected chain starts must fit the measurement nu bounds", {
+  old <- nu_restart(0, 2)
+  attr(old, "chain_params")[, 3] <- log(c(4.0615, 2.1384))
+  old$replicates[[1]]$noise$theta_nu <- log(3.1)
+  for (bound in c(2.5428, 3.5)) {
+    first <- ngme_sgld_samples(nu_restart(bound, 1, old))
+    expect_equal(first$nu[1], 4.0615)
+    expect_error(nu_restart(bound, 2, old), "must exceed the new nu_lower_bound")
+  }
+})
+
+test_that("rebased measurement nu respects the native upper limit", {
+  old <- nu_restart(5000, 2)
+  attr(old, "chain_params")[, 3] <- log(c(7500, 3000))
+  old$replicates[[1]]$noise$theta_nu <- log(5000)
+  expect_error(nu_restart(1000, 1, old), "measurement nu.*10000")
+  expect_equal(ngme_sgld_samples(nu_restart(2500, 1, old))$nu[1], 12500)
+  attr(old, "chain_params") <- NULL
+  old$replicates[[1]]$noise$theta_nu <- log(7500)
+  expect_error(nu_restart(1000, 1, old), "measurement nu.*10000")
+})
+
+test_that("continuing on a changed design preserves each chain's raw fixed effects", {
+  withr::local_seed(42)
+  d <- data.frame(x = rnorm(20, 2), z = rnorm(20))
+  d$y <- 3 + 2 * d$x - d$z + rnorm(20)
+  shifted <- transform(d, x = x + 10, z = 3 * z - x)
+  refit <- function(data, standardize, old = NULL) {
+    ngme(y ~ x + z, data = data, start = old, control_opt = control_opt(
+      optimizer = adam(stepsize = 0.001), iterations = 4, burnin = 0, seed = 22,
+      n_parallel_chain = 2, standardize_fixed = standardize, polish_iterations = 0,
+      warn_no_convergence = FALSE))
+  }
+  for (from in c(FALSE, TRUE)) {
+    old <- refit(d, from)
+    prev <- ngme_sgld_samples(old)
+    for (to in c(FALSE, TRUE)) {
+      new <- ngme_sgld_samples(refit(shifted, to, old))
+      initial <- new$.iter == max(new$.iter) - 4L
+      expect_equal(as.matrix(new[initial, -(1:3)]), as.matrix(prev[prev$.iter == 5, -(1:3)]),
+                   ignore_attr = TRUE, tolerance = 1e-10)
+    }
+  }
+})
+
+test_that("the analytic NIG Jacobian agrees with finite differences away from symmetry", {
+  for (mode in 1:3) {
+    for (skew in c(-0.3, 0.4)) {
+      theta <- c(log(1.4), skew, -0.2)
+      native <- function(x) drop(ngme_nig_std_to_native(matrix(x, ncol = 1), mode))
+      J <- ngme_nig_native_jacobian(theta, native(theta), mode)
+      expected <- vapply(seq_along(theta), function(i) {
+        h <- diag(3)[, i] * 1e-5
+        (native(theta + h) - native(theta - h)) / 2e-5
+      }, numeric(3))
+      expect_equal(unname(J), unname(expected), tolerance = 1e-8)
     }
   }
 })

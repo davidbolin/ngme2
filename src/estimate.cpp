@@ -44,7 +44,7 @@ std::vector<bool> check_conv(const MatrixXd &, const MatrixXd &, int, int,
                              int n_chains,
                              bool use_std_check, double trend_rel_lim,
                              double win_span_iters, bool window_ready,
-                             int report_batch,
+                             int report_batch, bool stepsize_decay_on_trend,
                              std::vector<double> *rel_drift_out,
                              std::vector<bool> *conv_rhat_out,
                              std::vector<bool> *conv_trend_std_out,
@@ -919,18 +919,21 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
         }
       }
 
-      if (param_conv_check && curr_batch + 1 >= n_min_batch) {
-        search_checked = true;
+      const bool checkpoint_ready = curr_batch + 1 >= n_min_batch;
+      if (checkpoint_ready && (param_conv_check || stepsize_decay_on_trend)) {
         converge =
             check_conv(win_means, win_vars, n_slope_check - 1, n_slope_check,
                        std_lim, trend_lim, par_names, print_check_info,
                        batch_steps, max_R_hat, R_hat, trend_std_conv_check,
                        R_hat_conv_check, n_chains,
                        use_std_check, trend_rel_lim, win_span_iters,
-                       window_ready, curr_batch + 1, &last_rel_drift,
+                       window_ready, curr_batch + 1, stepsize_decay_on_trend, &last_rel_drift,
                        &last_conv_rhat, &last_conv_trend_std, &last_std_ratio,
                        &last_slopes, &last_tstats, &last_trend_ready);
+      }
 
+      if (checkpoint_ready && param_conv_check) {
+        search_checked = true;
         // Stationarity does not mean the answer is pinned down: constant-step
         // SGD settles into a distribution whose width is set by the step size.
         // Require the optimiser's own error to be small beside the statistical
@@ -1279,9 +1282,11 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
         if (batch_converged)
           converged_by_param = true;
 
-        // Trend-triggered step-size reduction.
-        if (stepsize_decay_on_trend && last_trend_ready &&
-            trend_decay_cooldown <= 0) {
+      }
+
+      // Fixed-length chains still use drift to schedule step-size reductions.
+      if (checkpoint_ready && stepsize_decay_on_trend) {
+        if (last_trend_ready && trend_decay_cooldown <= 0) {
           bool no_drift = true;
           for (int i = 0; i < n_params; i++)
             if (!(R_finite(last_rel_drift[i]) &&
@@ -1846,7 +1851,7 @@ check_conv(const MatrixXd &means, const MatrixXd &vars, int curr_batch,
            bool trend_std_conv_check, bool R_hat_conv_check, int n_chains,
            bool use_std_check, double trend_rel_lim,
            double win_span_iters, bool window_ready, int report_batch,
-           std::vector<double> *rel_drift_out, std::vector<bool> *conv_rhat_out,
+           bool stepsize_decay_on_trend, std::vector<double> *rel_drift_out, std::vector<bool> *conv_rhat_out,
            std::vector<bool> *conv_trend_std_out,
            std::vector<double> *std_ratio_out, std::vector<double> *slopes_out,
            std::vector<double> *tstats_out, bool *trend_ready_out) {
@@ -1864,7 +1869,7 @@ check_conv(const MatrixXd &means, const MatrixXd &vars, int curr_batch,
 
   (void)batch_steps; // currently unused but kept for signature stability
 
-  if (!trend_std_conv_check && !R_hat_conv_check) {
+  if (!trend_std_conv_check && !R_hat_conv_check && !stepsize_decay_on_trend) {
     std::fill(conv.begin(), conv.end(), true);
     if (conv_rhat_out)
       *conv_rhat_out = conv_rhat;

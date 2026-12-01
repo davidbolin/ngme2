@@ -275,7 +275,10 @@ batch_means_ci <- function(
 #' @param apply_transform logical; if `TRUE`, inference is first computed in the
 #'   stored trajectory coordinates and then mapped to model scale with the
 #'   Delta method. For standardized latent NIG parameters this uses the
-#'   joint Jacobian for μ, σ and ν.
+#'   joint Jacobian for μ, σ and ν. In modes 2 and 3, ν has a cusp at zero
+#'   skewness. If the mean skewness coordinate is exactly zero and its
+#'   estimated variance is positive, the ν estimate is reported with
+#'   an undefined (NA) Delta-method standard error and confidence interval.
 #' @param drop_burnin logical; if `TRUE`, discard batch 0.
 #' @param burnin_iter non-negative integer. Explicitly discard the first
 #'   `burnin_iter` optimization iterations before Xi-style batching.
@@ -1194,39 +1197,41 @@ print.summary.ngme_batch_ci <- function(x, ...) {
   stopifnot(length(transforms) == length(ci$estimates))
   param_names <- names(ci$estimates)
 
-  to_model <- function(raw) {
+  to_native <- function(raw) {
     for (key in names(nig_blocks)) {
       rows <- as.integer(key) + 0:2
       raw[rows, ] <- ngme_nig_std_to_native(raw[rows, , drop = FALSE], nig_blocks[[key]])
     }
-    .apply_parameter_transforms(raw, transforms)
+    raw
   }
 
   transform_moments <- function(mean, covariance) {
-    p <- length(mean)
-    model_mean <- drop(to_model(matrix(mean, ncol = 1L)))
+    native <- to_native(matrix(mean, ncol = 1L))
+    model_mean <- drop(.apply_parameter_transforms(native, transforms))
     names(model_mean) <- param_names
-    jacobian <- matrix(0, p, p, dimnames = list(param_names, param_names))
+    jacobian <- diag(length(mean))
+    undefined_nu <- integer()
 
-    # Each column depends on its own input, or on the whole NIG triple.
-    # Evaluate only the affected rows, including cross-derivatives within a triple.
     for (key in names(nig_blocks)) {
       rows <- as.integer(key) + 0:2
-      for (j in seq_along(rows)) {
-        partial <- function(x) {
-          theta <- matrix(mean[rows], ncol = 1L)
-          theta[j] <- x
-          native <- ngme_nig_std_to_native(theta, nig_blocks[[key]])
-          as.numeric(.apply_parameter_transforms(native, transforms[rows]))
-        }
-        jacobian[rows, rows[j]] <- .delta_derivative(partial, mean[rows[j]])
+      mode <- nig_blocks[[key]]
+      jacobian[rows, rows] <- ngme_nig_native_jacobian(mean[rows], native[rows, 1L], mode)
+      skew <- rows[2L]
+      # At the cusp the ordinary Delta method does not define a nu interval
+      # if skewness itself has sampling variability.
+      if (mode > 1L && mean[skew] == 0 && covariance[skew, skew] > 0) {
+        undefined_nu <- c(undefined_nu, rows[3L])
       }
     }
-    joint_rows <- unlist(lapply(as.integer(names(nig_blocks)), function(i) i + 0:2))
-    for (i in setdiff(seq_len(p), joint_rows)) {
-      jacobian[i, i] <- .delta_derivative(transforms[[i]] %||% identity, mean[i])
-    }
-    list(mean = model_mean, covariance = jacobian %*% covariance %*% t(jacobian))
+    slopes <- vapply(seq_along(mean), function(i) {
+      .delta_derivative(transforms[[i]] %||% identity, native[i, 1L])
+    }, numeric(1))
+    jacobian <- slopes * jacobian
+    cov_model <- jacobian %*% covariance %*% t(jacobian)
+    cov_model[undefined_nu, ] <- NA_real_
+    cov_model[, undefined_nu] <- NA_real_
+    dimnames(cov_model) <- list(param_names, param_names)
+    list(mean = model_mean, covariance = cov_model)
   }
 
   pooled <- transform_moments(ci$estimates, ci$covariance)
@@ -1241,7 +1246,9 @@ print.summary.ngme_batch_ci <- function(x, ...) {
       moments <- transform_moments(cr$mean, cr$covariance)
       cr$mean <- moments$mean
       cr$covariance <- moments$covariance
-      if (is.matrix(cr$batch_means)) cr$batch_means <- t(to_model(t(cr$batch_means)))
+      if (is.matrix(cr$batch_means)) {
+        cr$batch_means <- t(.apply_parameter_transforms(to_native(t(cr$batch_means)), transforms))
+      }
       cr
     })
   }

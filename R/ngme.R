@@ -25,8 +25,9 @@
 #' @param start fitted ngme object used for initialization. When continuing
 #'   chains in different NIG coordinates, each chain starts at its previous
 #'   model-scale parameters and records a fresh trajectory. Changing
-#'   `nu_lower_bound` requires an intercept-only ν basis and starting values
-#'   strictly above the new bound.
+#'   `nu_lower_bound` requires an intercept-only ν basis. Each selected chain must
+#'   start above the new bound. For measurement noise, the gap above that
+#'   bound can be at most 10,000.
 #' @param debug  toggle debug mode
 #'
 #' @return random effects (for different replicate) + models(fixed effects, measuremnt noise, and latent process)
@@ -148,6 +149,12 @@ ngme <- function(
     stop("start should be an ngme object.")
   }
 
+  continue_chains <- if (is.null(control_opt$continue_chains)) TRUE else
+    isTRUE(control_opt$continue_chains)
+  same_model <- inherits(start, "ngme") && .same_model_for_traj(start, ngme_model)
+  cp <- attr(start, "chain_params")
+  per_chain_start <- same_model && continue_chains && isTRUE(control_opt$estimation) &&
+    is.matrix(cp) && nrow(cp) > 0L && ncol(cp) == ngme_model$n_params
   # update with start (list of ngmes)
   if (inherits(start, "ngme")) {
     for (i in seq_along(ngme_model$replicates)) {
@@ -172,7 +179,8 @@ ngme <- function(
           names(feff) <- colnames(X)
         }
 
-        noise <- ngme_start_noise(noise, start$replicates[[i]]$noise)
+        noise <- ngme_start_noise(noise, start$replicates[[i]]$noise,
+                                  per_chain_start, measurement = TRUE)
         for (j in seq_along(start$replicates[[i]]$models)) {
           prev_model_type <-
             start$replicates[[i]]$models[[j]]$model
@@ -244,7 +252,7 @@ ngme <- function(
           models[[j]]$W <- start$replicates[[i]]$models[[j]]$W
           models[[j]]$noise$V <- start$replicates[[i]]$models[[j]]$noise$V
           models[[j]]$noise <- ngme_start_noise(
-            models[[j]]$noise, start$replicates[[i]]$models[[j]]$noise
+            models[[j]]$noise, start$replicates[[i]]$models[[j]]$noise, per_chain_start
           )
         }
       })
@@ -254,9 +262,6 @@ ngme <- function(
     message(paste(capture.output(str(ngme_model$replicates[[1]])), collapse = "\n"))
   }
 
-  continue_chains <- if (is.null(control_opt$continue_chains)) TRUE else
-    isTRUE(control_opt$continue_chains)
-  same_model <- inherits(start, "ngme") && .same_model_for_traj(start, ngme_model)
   if (inherits(start, "ngme")) {
     old_block <- start$replicates[[1]]
     new_block <- ngme_model$replicates[[1]]
@@ -270,37 +275,24 @@ ngme <- function(
     # Suppress the cold-start dispersion for every warm start, whether or not
     # the previous fit carried per-chain parameters.
     control_opt$warm_start_no_jitter <- TRUE
-    cp <- attr(start, "chain_params")
     if (is.matrix(cp) && nrow(cp) >= 1) {
       if (ncol(cp) == ngme_model$n_params) {
+        pick <- rep_len(seq_len(nrow(cp)), control_opt$n_parallel_chain)
+        cp <- cp[pick, , drop = FALSE]
         if (!same_noise_coords) {
           if (!same_model) {
             stop("Cannot continue chains across different models and NIG coordinates. ",
                  "Use continue_chains = FALSE to start from the fitted values.")
           }
-          cp <- ngme_recode_chain_params(cp, old_coords, new_coords, old_bounds, new_bounds)
+          measurement_nu <- new_block$n_la_params + new_block$noise$n_theta_mu +
+            new_block$noise$n_theta_sigma + 1L
+          cp <- ngme_recode_chain_params(cp, old_coords, new_coords, old_bounds,
+                                         new_bounds, measurement_nu)
         }
-        if (same_model && length(new_block$feff) && !isTRUE(new_block$control_ngme$fix_feff) &&
-            !identical(isTRUE(old_block$standardize), isTRUE(new_block$standardize))) {
-          # Both designs are centered. Convert each chain's fixed effects
-          # between the centered design and its SVD coordinates.
-          basis <- if (isTRUE(new_block$standardize)) new_block$svd else old_block$svd
-          idx <- basis$idx %||% seq_along(basis$d)
-          cols <- ncol(cp) - length(new_block$feff) + idx
-          betas <- t(cp[, cols, drop = FALSE])
-          if (length(idx)) {
-            cp[, cols] <- if (isTRUE(new_block$standardize)) {
-              t(basis$d * crossprod(basis$v, betas))
-            } else {
-              t(basis$v %*% (betas / basis$d))
-            }
-          }
+        if (same_model && length(new_block$feff) && !isTRUE(new_block$control_ngme$fix_feff)) {
+          cp <- ngme_recode_chain_feff(cp, old_block, new_block)
         }
-        n_ch <- control_opt$n_parallel_chain
-        # fewer chains stored than requested: recycle, so the extra chains still
-        # start from real fitted states rather than from jitter
-        pick <- rep_len(seq_len(nrow(cp)), n_ch)
-        control_opt$chain_start <- cp[pick, , drop = FALSE]
+        control_opt$chain_start <- cp
 
         cout <- attr(start, "chain_outputs")
         if (is.list(cout) && length(cout) >= 1) {
@@ -677,18 +669,37 @@ ngme_diag_vec <- function(x) {
 # Standardised NIG coordinates (src/include/nig_std.h) -> native
 # (theta_mu, theta_sigma, theta_nu), column by column of a 3-row matrix.
 ngme_nig_std_to_native <- function(t, mode) {
-  xi <- function(z) 1 + z^2 - abs(z) * sqrt(1 + z^2)
-  sm <- exp(t[1, ])
-  if (mode == 1) {
-    zeta <- t[2, ]
-    eta <- exp(t[3, ])
-  } else {
-    zstar <- if (mode == 3) sinh(t[2, ]) else t[2, ]
-    eta <- exp(t[3, ]) * xi(zstar)^2
-    zeta <- zstar / sqrt(eta)
+  if (mode == 1L) {
+    zeta <- t[2L, ]
+    log_sigma <- t[1L, ] - log1p(zeta^2 * exp(t[3L, ])) / 2
+    return(rbind(zeta * exp(log_sigma), log_sigma, -t[3L, ]))
   }
-  sigma <- sm / sqrt(1 + zeta^2 * eta)
-  rbind(zeta * sigma, log(sigma), -log(eta))
+  w <- if (mode == 3L) t[2L, ] else asinh(t[2L, ])
+  psi <- tanh(w)
+  # xi = 1 / (1 + |psi|). This form avoids subtracting nearly equal squares.
+  log_nu <- 2 * log1p(abs(psi)) - t[3L, ]
+  rbind(exp(t[1L, ] + log_nu / 2) * psi, t[1L, ] - log(cosh(w)), log_nu)
+}
+
+# Rows are native (mu, log sigma, log nu); columns are optimizer coordinates.
+ngme_nig_native_jacobian <- function(theta, native, mode) {
+  mu <- native[1L]
+  if (mode == 1L) {
+    zeta <- theta[2L]
+    eta <- exp(theta[3L])
+    denom <- 1 + zeta^2 * eta
+    d_log_sigma <- -zeta^2 * eta / (2 * denom)
+    return(rbind(c(mu, exp(native[2L]) / denom, mu * d_log_sigma),
+                 c(1, -zeta * eta / denom, d_log_sigma),
+                 c(0, 0, -1)))
+  }
+  w <- if (mode == 3L) theta[2L] else asinh(theta[2L])
+  psi <- tanh(w)
+  dw <- if (mode == 3L) 1 else 1 / cosh(w)
+  dpsi <- dw / cosh(w)^2
+  d_mu <- exp(theta[1L] - theta[3L] / 2) * (1 + 2 * abs(psi)) * dpsi
+  d_log_nu <- 2 * sign(psi) * dpsi / (1 + abs(psi))
+  rbind(c(mu, d_mu, -mu / 2), c(1, -psi * dw, 0), c(0, d_log_nu, -1))
 }
 
 ngme_nig_native_to_std <- function(native, mode) {
@@ -756,15 +767,20 @@ ngme_nig_blocks <- function(block, models = block$models, measurement = TRUE) {
 
 # Native nu uses log(nu - lower_bound). A changed bound can be represented
 # exactly for an intercept-only basis, provided every start exceeds it.
-ngme_rebase_nu <- function(theta, old_bound, new_bound) {
+ngme_rebase_nu <- function(theta, old_bound, new_bound, measurement = FALSE) {
   gap <- exp(theta) + (old_bound - new_bound)
   if (any(!is.finite(gap) | gap <= 0)) {
     stop("Each starting nu must exceed the new nu_lower_bound.", call. = FALSE)
   }
-  log(gap)
+  theta_new <- log(gap)
+  # BlockModel::set_theta_merr caps the native measurement coefficient at log(1e4).
+  if (measurement && any(theta_new > log(1e4))) {
+    stop("Starting measurement nu exceeds the new nu_lower_bound + 10000.", call. = FALSE)
+  }
+  theta_new
 }
 
-ngme_start_noise <- function(noise, previous) {
+ngme_start_noise <- function(noise, previous, per_chain = FALSE, measurement = FALSE) {
   old <- previous$nu_lower_bound %||% 0
   new <- noise$nu_lower_bound %||% 0
   if (old != new && length(previous$theta_nu) &&
@@ -774,7 +790,13 @@ ngme_start_noise <- function(noise, previous) {
       stop("Changing nu_lower_bound on a warm start requires an intercept-only nu basis.",
            call. = FALSE)
     }
-    previous$theta_nu <- ngme_rebase_nu(previous$theta_nu, old, new)
+    # The constructor needs a valid template. A free nu in that template
+    # is replaced by the selected chain's value before its first iteration.
+    previous$theta_nu <- if (per_chain && noise$n_theta_nu == 1L) {
+      noise$theta_nu
+    } else {
+      ngme_rebase_nu(previous$theta_nu, old, new, measurement)
+    }
   }
   update_noise(noise, new_noise = previous)
 }
@@ -795,7 +817,7 @@ ngme_nu_bounds <- function(block) {
   c(bounds, bound_at(block$noise, offset))
 }
 
-ngme_recode_chain_params <- function(params, old, new, old_bounds, new_bounds) {
+ngme_recode_chain_params <- function(params, old, new, old_bounds, new_bounds, measurement_nu) {
   changed <- union(names(old), names(new))
   changed <- changed[!vapply(changed, function(k) identical(old[k], new[k]), logical(1))]
   for (key in intersect(changed, names(old))) {
@@ -807,7 +829,7 @@ ngme_recode_chain_params <- function(params, old, new, old_bounds, new_bounds) {
     target <- if (key %in% names(new_bounds)) new_bounds[[key]] else 0
     if (source != target) {
       col <- as.integer(key)
-      params[, col] <- ngme_rebase_nu(params[, col], source, target)
+      params[, col] <- ngme_rebase_nu(params[, col], source, target, col == measurement_nu)
     }
   }
   for (key in intersect(changed, names(new))) {
@@ -815,6 +837,38 @@ ngme_recode_chain_params <- function(params, old, new, old_bounds, new_bounds) {
     params[, cols] <- t(ngme_nig_native_to_std(t(params[, cols, drop = FALSE]), new[[key]]))
   }
   if (any(!is.finite(params))) stop("Non-finite coordinates at a chain start.")
+  params
+}
+
+# Undo the old design's SVD and centering, then apply the new design to
+# the same named model-scale coefficients. The SVD can change even when
+# both fits use standardization.
+ngme_recode_chain_feff <- function(params, old, new) {
+  basis <- function(block) {
+    if (isTRUE(block$standardize)) block$svd[c("idx", "d", "v")]
+  }
+  old_basis <- basis(old)
+  new_basis <- basis(new)
+  old_names <- colnames(old$X)
+  new_names <- colnames(new$X)
+  if (identical(old_names, new_names) && identical(old_basis, new_basis) &&
+      identical(old$X_center, new$X_center) &&
+      identical(old$X_center_target, new$X_center_target)) return(params)
+  if (!setequal(old_names, new_names)) {
+    stop("Cannot continue chains with different fixed-effect columns. ",
+         "Use continue_chains = FALSE to initialize from the fit.", call. = FALSE)
+  }
+  cols <- ncol(params) - length(old_names) + seq_along(old_names)
+  old_idx <- old_basis$idx %||% seq_along(old_basis$d)
+  new_idx <- new_basis$idx %||% seq_along(new_basis$d)
+  for (i in seq_len(nrow(params))) {
+    beta <- stats::setNames(params[i, cols], old_names)
+    if (length(old_idx)) beta[old_idx] <- old_basis$v %*% (beta[old_idx] / old_basis$d)
+    beta <- ngme_beta_center_to_raw(beta, old$X_center, old$X_center_target)
+    beta <- ngme_beta_raw_to_center(beta[new_names], new$X_center, new$X_center_target)
+    if (length(new_idx)) beta[new_idx] <- new_basis$d * drop(crossprod(new_basis$v, beta[new_idx]))
+    params[i, cols] <- beta
+  }
   params
 }
 

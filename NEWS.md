@@ -1,16 +1,20 @@
 # ngme2 1.0.2
 
 * Show transformed latent NIG traces and SGLD draws in model coordinates.
+  `get_trajectories()` now uses the same model scale, and `ngme_batch_ci()`
+  propagates covariance through the joint NIG transformation.
   Raw extraction still returns the stored latent optimizer coordinates.
   Stationary noise parameters reported by `ngme_result()` now include the
   configured lower bound for ν, as the model and its trajectories do.
 * Preserve each chain's model-scale start when continuing a fit in another
-  NIG coordinate system. A change of coordinates starts a fresh stored
-  trajectory. The SGLD helper inherits the fit's coordinates by default.
+  NIG coordinate system or with a new lower bound for stationary ν. A change
+  of noise coordinates starts a fresh stored trajectory. The SGLD helper
+  inherits both the NIG coordinates and fixed-effect standardization.
 * `compute_ngme_sgld_samples()` runs the requested updates without optimizer
   stopping or polish. Burn-in and thinning use only this run's initial state
   and updates, including when the fitting and sampling chain counts match.
-  The helper now defaults to `n_batch = NULL`.
+  Multi-chain sampling honors `schedule_auto_start` for polynomial step-size
+  decay. The helper now defaults to `n_batch = NULL`.
 
 # ngme2 1.0.1
 

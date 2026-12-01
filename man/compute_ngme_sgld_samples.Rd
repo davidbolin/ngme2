@@ -74,7 +74,7 @@ stage. Its iteration budget, optimizer and coordinate setting are used.
 Sampling always stores a fresh trajectory and runs the full budget.}
 
 \item{...}{additional arguments forwarded to [control_opt()] when
-`control_opt` is `NULL`. By default `nig_param_std` is inherited from
+`control_opt` is `NULL`. By default `nig_param_std` and `standardize_fixed` are inherited from
 `fit`. An explicit change preserves each continued chain's model-scale start.}
 }
 \value{

@@ -273,8 +273,9 @@ batch_means_ci <- function(
 #' @param M number of retained batches (excluding burn-in batch 0).
 #' @param N decorrelation constant in the batch boundary formula.
 #' @param apply_transform logical; if `TRUE`, inference is first computed in the
-#'   raw optimization space and then mapped to user scale via post-hoc Delta
-#'   method (Post-delta).
+#'   stored trajectory coordinates and then mapped to model scale with the
+#'   Delta method. For standardized latent NIG parameters this uses the
+#'   joint Jacobian for μ, σ and ν.
 #' @param drop_burnin logical; if `TRUE`, discard batch 0.
 #' @param burnin_iter non-negative integer. Explicitly discard the first
 #'   `burnin_iter` optimization iterations before Xi-style batching.
@@ -317,7 +318,11 @@ ngme_batch_ci <- function(
   )
 
   ret <- if (apply_transform) {
-    .delta_transform_batch_ci(raw_ret, chain_data$transforms)
+    block <- ngme$replicates[[1]]
+    models <- if (name == "all") block$models else block$models[intersect(name, names(block$models))]
+    # Stored measurement trajectories already use native noise coordinates.
+    nig_blocks <- ngme_nig_blocks(block, models, measurement = FALSE)
+    .delta_transform_batch_ci(raw_ret, chain_data$transforms, nig_blocks)
   } else {
     raw_ret
   }
@@ -542,7 +547,7 @@ compute_ngme_CI <- compute_ngme_ci
 #'   stage. Its iteration budget, optimizer and coordinate setting are used.
 #'   Sampling always stores a fresh trajectory and runs the full budget.
 #' @param ... additional arguments forwarded to [control_opt()] when
-#'   `control_opt` is `NULL`. By default `nig_param_std` is inherited from
+#'   `control_opt` is `NULL`. By default `nig_param_std` and `standardize_fixed` are inherited from
 #'   `fit`. An explicit change preserves each continued chain's model-scale start.
 #'
 #' @return A data.frame (or list of data.frames) from [ngme_sgld_samples()]
@@ -607,6 +612,7 @@ compute_ngme_sgld_samples <- function(
           n_batch = n_batch,
           n_parallel_chain = n_parallel_chain,
           store_traj = TRUE,
+          standardize_fixed = fit$replicates[[1]]$standardize %||% TRUE,
           nig_param_std = fit$replicates[[1]]$control_ngme$nig_param_std %||% 0L,
           trend_std_conv_check = FALSE,
           R_hat_conv_check = FALSE,
@@ -1184,79 +1190,61 @@ print.summary.ngme_batch_ci <- function(x, ...) {
   mat
 }
 
-.delta_transform_batch_ci <- function(ci, transforms) {
-  stopifnot(
-    is.list(ci),
-    is.numeric(ci$estimates),
-    is.matrix(ci$covariance),
-    is.list(transforms),
-    length(transforms) == length(ci$estimates)
-  )
-
+.delta_transform_batch_ci <- function(ci, transforms, nig_blocks = integer()) {
+  stopifnot(length(transforms) == length(ci$estimates))
   param_names <- names(ci$estimates)
-  mean_raw <- as.numeric(ci$estimates)
 
-  mean_trans <- numeric(length(mean_raw))
-  deriv_trans <- numeric(length(mean_raw))
-
-  for (i in seq_along(mean_raw)) {
-    ff <- transforms[[i]]
-    if (is.null(ff)) {
-      ff <- identity
+  to_model <- function(raw) {
+    for (key in names(nig_blocks)) {
+      rows <- as.integer(key) + 0:2
+      raw[rows, ] <- ngme_nig_std_to_native(raw[rows, , drop = FALSE], nig_blocks[[key]])
     }
-    mean_trans[i] <- ff(mean_raw[i])
-    deriv_trans[i] <- .delta_derivative(ff, mean_raw[i])
+    .apply_parameter_transforms(raw, transforms)
   }
 
-  jacobian <- diag(deriv_trans, nrow = length(deriv_trans), ncol = length(deriv_trans))
-  cov_trans <- jacobian %*% ci$covariance %*% jacobian
+  transform_moments <- function(mean, covariance) {
+    p <- length(mean)
+    model_mean <- drop(to_model(matrix(mean, ncol = 1L)))
+    names(model_mean) <- param_names
+    jacobian <- matrix(0, p, p, dimnames = list(param_names, param_names))
 
-  std_error <- sqrt(pmax(diag(cov_trans), 0) / (ci$n_eff * ci$n_chains))
-  conf_int <- cbind(
-    lower = mean_trans - ci$z_value * std_error,
-    upper = mean_trans + ci$z_value * std_error
-  )
+    # Each column depends on its own input, or on the whole NIG triple.
+    # Evaluate only the affected rows, including cross-derivatives within a triple.
+    for (key in names(nig_blocks)) {
+      rows <- as.integer(key) + 0:2
+      for (j in seq_along(rows)) {
+        partial <- function(x) {
+          theta <- matrix(mean[rows], ncol = 1L)
+          theta[j] <- x
+          native <- ngme_nig_std_to_native(theta, nig_blocks[[key]])
+          as.numeric(.apply_parameter_transforms(native, transforms[rows]))
+        }
+        jacobian[rows, rows[j]] <- .delta_derivative(partial, mean[rows[j]])
+      }
+    }
+    joint_rows <- unlist(lapply(as.integer(names(nig_blocks)), function(i) i + 0:2))
+    for (i in setdiff(seq_len(p), joint_rows)) {
+      jacobian[i, i] <- .delta_derivative(transforms[[i]] %||% identity, mean[i])
+    }
+    list(mean = model_mean, covariance = jacobian %*% covariance %*% t(jacobian))
+  }
 
-  names(mean_trans) <- param_names
-  names(std_error) <- param_names
-  dimnames(cov_trans) <- list(param_names, param_names)
-  rownames(conf_int) <- param_names
-
-  ci$estimates <- mean_trans
-  ci$covariance <- cov_trans
-  ci$std_error <- std_error
-  ci$conf_int <- conf_int
+  pooled <- transform_moments(ci$estimates, ci$covariance)
+  ci$estimates <- pooled$mean
+  ci$covariance <- pooled$covariance
+  ci$std_error <- sqrt(pmax(diag(pooled$covariance), 0) / (ci$n_eff * ci$n_chains))
+  ci$conf_int <- cbind(lower = pooled$mean - ci$z_value * ci$std_error,
+                       upper = pooled$mean + ci$z_value * ci$std_error)
 
   if (!is.null(ci$chain_results)) {
     ci$chain_results <- lapply(ci$chain_results, function(cr) {
-      cr_mean <- as.numeric(cr$mean)
-      cr_mean_trans <- numeric(length(cr_mean))
-      cr_deriv <- numeric(length(cr_mean))
-      for (j in seq_along(cr_mean)) {
-        ff <- transforms[[j]]
-        if (is.null(ff)) {
-          ff <- identity
-        }
-        cr_mean_trans[j] <- ff(cr_mean[j])
-        cr_deriv[j] <- .delta_derivative(ff, cr_mean[j])
-      }
-      cr_jacobian <- diag(cr_deriv, nrow = length(cr_deriv), ncol = length(cr_deriv))
-      cr$mean <- stats::setNames(cr_mean_trans, param_names)
-      cr$covariance <- cr_jacobian %*% cr$covariance %*% cr_jacobian
-      dimnames(cr$covariance) <- list(param_names, param_names)
-      if (!is.null(cr$batch_means) && is.matrix(cr$batch_means)) {
-        for (j in seq_along(transforms)) {
-          ff <- transforms[[j]]
-          if (is.null(ff)) {
-            ff <- identity
-          }
-          cr$batch_means[, j] <- ff(as.numeric(cr$batch_means[, j]))
-        }
-      }
+      moments <- transform_moments(cr$mean, cr$covariance)
+      cr$mean <- moments$mean
+      cr$covariance <- moments$covariance
+      if (is.matrix(cr$batch_means)) cr$batch_means <- t(to_model(t(cr$batch_means)))
       cr
     })
   }
-
   ci
 }
 
@@ -1271,16 +1259,16 @@ print.summary.ngme_batch_ci <- function(x, ...) {
   y_plus <- ff(x_plus)
   y_minus <- ff(x_minus)
 
-  if (is.finite(y_plus) && is.finite(y_minus)) {
+  if (all(is.finite(y_plus)) && all(is.finite(y_minus))) {
     return((y_plus - y_minus) / (2 * h))
   }
 
   # fallback to one-sided differences for domain-constrained transforms
   y0 <- ff(x)
-  if (is.finite(y_plus) && is.finite(y0)) {
+  if (all(is.finite(y_plus)) && all(is.finite(y0))) {
     return((y_plus - y0) / h)
   }
-  if (is.finite(y0) && is.finite(y_minus)) {
+  if (all(is.finite(y0)) && all(is.finite(y_minus))) {
     return((y0 - y_minus) / h)
   }
 

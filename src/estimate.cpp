@@ -873,6 +873,52 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
         }
       }
 
+      // The step-size schedule also runs during fixed-length sampling.
+      if (schedule_auto_start && !schedule_armed && curr_batch + 1 >= n_min_batch) {
+        const int L = (int)hist_mean.size();
+        const int navail = L - hist_floor;
+        if (navail >= 8) {
+          const int half = navail / 2;
+          const int a0 = hist_floor, a1 = hist_floor + half;
+          const int b0 = L - half;
+          bool stationary = true;
+          for (int k = 0; k < n_params && stationary; k++) {
+            double mA = 0.0, mB = 0.0;
+            for (int i = a0; i < a1; ++i) mA += hist_mean[i][k];
+            for (int i = b0; i < L; ++i) mB += hist_mean[i][k];
+            mA /= (double)half;
+            mB /= (double)half;
+            double vA = 0.0, vB = 0.0;
+            for (int i = a0; i < a1; ++i) {
+              const double d = hist_mean[i][k] - mA; vA += d * d;
+            }
+            for (int i = b0; i < L; ++i) {
+              const double d = hist_mean[i][k] - mB; vB += d * d;
+            }
+            // batch-means standard error of each half-average
+            vA /= (double)half * (double)(half - 1);
+            vB /= (double)half * (double)(half - 1);
+            const double se = std::sqrt(vA + vB);
+            if (!R_finite(se) || !(se > 0.0) ||
+                std::fabs(mA - mB) > schedule_arm_z * se)
+              stationary = false;
+          }
+          if (stationary)
+            schedule_ready_count++;
+          else
+            schedule_ready_count = 0;
+          if (schedule_ready_count >= n_conv_batch) {
+            schedule_armed = true;
+            for (int c = 0; c < n_chains; c++)
+              opt_vec[c].set_schedule_burnin(steps);
+            if (verbose_enabled)
+              Rcpp::Rcout << "[schedule] Polyak average stationary at "
+                          << "iteration " << steps
+                          << "; step-size decay starts here" << std::endl;
+          }
+        }
+      }
+
       if (param_conv_check && curr_batch + 1 >= n_min_batch) {
         search_checked = true;
         converge =
@@ -1177,51 +1223,6 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
           R_FlushConsole();
         }
 
-
-        if (schedule_auto_start && !schedule_armed) {
-          const int L = (int)hist_mean.size();
-          const int navail = L - hist_floor;
-          if (navail >= 8) {
-            const int half = navail / 2;
-            const int a0 = hist_floor, a1 = hist_floor + half;
-            const int b0 = L - half;
-            bool stationary = true;
-            for (int k = 0; k < n_params && stationary; k++) {
-              double mA = 0.0, mB = 0.0;
-              for (int i = a0; i < a1; ++i) mA += hist_mean[i][k];
-              for (int i = b0; i < L; ++i) mB += hist_mean[i][k];
-              mA /= (double)half;
-              mB /= (double)half;
-              double vA = 0.0, vB = 0.0;
-              for (int i = a0; i < a1; ++i) {
-                const double d = hist_mean[i][k] - mA; vA += d * d;
-              }
-              for (int i = b0; i < L; ++i) {
-                const double d = hist_mean[i][k] - mB; vB += d * d;
-              }
-              // batch-means standard error of each half-average
-              vA /= (double)half * (double)(half - 1);
-              vB /= (double)half * (double)(half - 1);
-              const double se = std::sqrt(vA + vB);
-              if (!R_finite(se) || !(se > 0.0) ||
-                  std::fabs(mA - mB) > schedule_arm_z * se)
-                stationary = false;
-            }
-            if (stationary)
-              schedule_ready_count++;
-            else
-              schedule_ready_count = 0;
-            if (schedule_ready_count >= n_conv_batch) {
-              schedule_armed = true;
-              for (int c = 0; c < n_chains; c++)
-                opt_vec[c].set_schedule_burnin(steps);
-              if (verbose_enabled)
-                Rcpp::Rcout << "[schedule] Polyak average stationary at "
-                            << "iteration " << steps
-                            << "; step-size decay starts here" << std::endl;
-            }
-          }
-        }
 
         bool all_params_ok =
             std::find(begin(converge), end(converge), false) == end(converge);

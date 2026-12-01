@@ -127,3 +127,146 @@ test_that("a direct continuation converts only active NIG blocks", {
   expect_equal(as.numeric(draws[1, -(1:3)]), as.numeric(old_end[, -(1:3)]))
   expect_equal(ngme_sgld_samples(fit_model(0L, new))$.iter, 1:10)
 })
+
+test_that("auto-started decay changes SGLD draws after its checkpoint", {
+  fit <- sgld_test_fit(0L)
+  run <- function(alpha) {
+    compute_ngme_sgld_samples(
+      fit, iterations = 160, n_parallel_chain = 2, burnin = 0, seed = 37,
+      optimizer = sgld(stepsize = 1e-5), schedule_auto_start = TRUE,
+      alpha = alpha, t0 = 10, iters_per_check = 20, n_conv_batch = 1,
+      schedule_arm_z = 1e6
+    )
+  }
+  slow <- run(0.55)
+  fast <- run(0.95)
+  expect_identical(slow$.iter, rep(1:161, 2))
+  # Two checkpoints of four sub-batches each supply the eight required
+  # history points. The initial state and the first 40 updates match.
+  before <- slow$.iter <= 41
+  expect_equal(as.matrix(slow[before, ]), as.matrix(fast[before, ]))
+  expect_gt(max(abs(slow$mu[!before] - fast$mu[!before])), 1e-8)
+})
+
+test_that("SGLD preserves each chain's fixed effects across coordinate settings", {
+  withr::local_seed(16)
+  dat <- data.frame(x = seq(3, 12, length.out = 24), y = rnorm(24))
+  for (standardize in c(FALSE, TRUE)) {
+    fit <- ngme(y ~ x, data = dat, family = noise_nig(mu = -0.4, nu = 2),
+      control_opt = control_opt(iterations = 8, burnin = 0, seed = 19,
+        optimizer = adam(stepsize = 0.002), n_parallel_chain = 2,
+        standardize_fixed = standardize, nig_param_std = 3L, polish_iterations = 0,
+        warn_no_convergence = FALSE))
+    previous <- ngme_sgld_samples(fit)
+    run <- function(...) compute_ngme_sgld_samples(fit, iterations = 2, burnin = 0,
+      nig_param_std = 0L, n_parallel_chain = 2, seed = 13,
+      optimizer = sgld(stepsize = 1e-6), ...)
+    inherited <- run()
+    expect_identical(attr(inherited, "refit_control_opt")$standardize_fixed, standardize)
+    for (draws in list(inherited, run(standardize_fixed = !standardize))) {
+      expect_equal(as.matrix(draws[draws$.iter == 1L, -(1:3)]),
+                   as.matrix(previous[previous$.iter == 9L, -(1:3)]),
+                   ignore_attr = TRUE, tolerance = 1e-10)
+    }
+  }
+})
+
+test_that("changing nu bounds preserves model-scale chain starts", {
+  withr::local_seed(22)
+  dat <- data.frame(t = 1:24, y = rnorm(24))
+  fit_model <- function(mode, bound, start = NULL) {
+    ngme(y ~ 0 + f(t, name = "ar", model = ar1(),
+                   noise = noise_nig(nu = bound + 6, nu_lower_bound = bound)),
+         data = dat, family = noise_nig(nu = bound + 7, nu_lower_bound = bound), start = start,
+         control_opt = control_opt(optimizer = adam(stepsize = 0.001), iterations = 4,
+           burnin = 0, seed = 13, n_parallel_chain = 2, nig_param_std = mode,
+           warn_no_convergence = FALSE, polish_iterations = 0))
+  }
+  old <- fit_model(3L, 0)
+  for (settings in list(c(0L, 1), c(0L, 2), c(3L, 0))) {
+    new <- fit_model(settings[1], settings[2], old)
+    prev <- ngme_sgld_samples(old)
+    draws <- ngme_sgld_samples(new)
+    expect_equal(draws$.iter, rep(1:5, 2))
+    expect_equal(as.matrix(draws[draws$.iter == 1, -(1:3)]),
+                 as.matrix(prev[prev$.iter == 5, -(1:3)]),
+                 ignore_attr = TRUE, tolerance = 1e-10)
+    old <- new
+  }
+  # Pick a bound that the pooled estimate satisfies but at least one
+  # individual chain cannot represent.
+  last <- draws[draws$.iter == 5, ]
+  minimum <- min(last[["nu (ar)"]], last$nu)
+  pooled <- min(ngme_result(old)$ar$nu, ngme_result(old)$data$nu)
+  expect_lt(minimum, pooled)
+  expect_error(fit_model(0L, (minimum + pooled) / 2, old), "must exceed the new nu_lower_bound")
+
+  # Also seed from the fitted native parameters when per-chain starts are absent.
+  attr(old, "chain_params") <- NULL
+  new <- fit_model(0L, 1, old)
+  draws <- ngme_sgld_samples(new)
+  expect_equal(draws[["nu (ar)"]][1], ngme_result(old)$ar$nu)
+  expect_equal(draws$nu[1], ngme_result(old)$data$nu)
+  old$replicates[[1]]$noise$theta_nu <- log(0.5)
+  expect_error(fit_model(0L, 1, old), "must exceed the new nu_lower_bound")
+  varying <- noise_nig(B_nu = cbind(1, c(-1, 1)), theta_nu = c(log(2), 0.1))
+  target <- varying
+  target$nu_lower_bound <- 1
+  expect_error(ngme_start_noise(target, varying), "intercept-only nu basis")
+})
+
+test_that("both trajectory accessors report the same latent NIG model parameters", {
+  for (mode in 0:3) {
+    fit <- sgld_test_fit(mode)
+    traj <- get_trajectories(fit, "ar")
+    trace <- get_trace_trajectories(fit, "ar")$trajectories
+    expect_equal(lapply(traj, unname), lapply(trace, unname))
+    expect_equal(traj$mu[1, 1], -0.4)
+  }
+})
+
+test_that("batch inference propagates the joint NIG map and its cross-covariances", {
+  fit <- sgld_test_fit(3L)
+  # Closed-form mode-3 model parameters and Jacobian independent of the
+  # package's numerical Delta-method calculation.
+  reference <- function(x) {
+    sd <- exp(x[2])
+    psi <- tanh(x[3])
+    q <- 1 + abs(psi)
+    mu <- sd * psi * q * exp(-x[4] / 2)
+    sigma <- sd / cosh(x[3])
+    nu <- q^2 * exp(-x[4])
+    a <- tanh(x[1] / 2)
+    est <- c(a, mu, sigma, nu)
+    J <- diag(length(x))
+    J[1, 1] <- (1 - a^2) / 2
+    J[2, 2:4] <- c(mu, sd * (1 + 2 * abs(psi)) * (1 - psi^2) * exp(-x[4] / 2), -mu / 2)
+    J[3, 2:4] <- c(sigma, -sigma * psi, 0)
+    J[4, 2:4] <- c(0, 2 * q * sign(psi) * (1 - psi^2) * exp(-x[4]), -nu)
+    if (length(x) == 7) {
+      est <- c(est, x[5], exp(x[6:7]))
+      diag(J)[6:7] <- exp(x[6:7])
+    }
+    list(est = unname(est), J = unname(J))
+  }
+  for (component in c("ar", "all")) {
+    raw <- ngme_batch_ci(fit, component, M = 2, drop_burnin = FALSE, apply_transform = FALSE)
+    ci <- ngme_batch_ci(fit, component, M = 2, drop_burnin = FALSE)
+    expected <- reference(raw$estimates)
+    cov <- expected$J %*% raw$covariance %*% t(expected$J)
+    se <- sqrt(diag(cov) / (raw$n_eff * raw$n_chains))
+    expect_equal(unname(ci$estimates), expected$est)
+    expect_equal(unname(ci$covariance), unname(cov))
+    expect_equal(unname(ci$conf_int), cbind(expected$est - ci$z_value * se,
+                                            expected$est + ci$z_value * se))
+    for (i in seq_along(ci$chain_results)) {
+      cr <- ci$chain_results[[i]]
+      ref <- raw$chain_results[[i]]
+      chain <- reference(ref$mean)
+      expect_equal(unname(cr$mean), chain$est)
+      expect_equal(unname(cr$covariance), unname(chain$J %*% ref$covariance %*% t(chain$J)))
+      expect_equal(unname(cr$batch_means),
+                   unname(t(apply(ref$batch_means, 1, function(x) reference(x)$est))))
+    }
+  }
+})

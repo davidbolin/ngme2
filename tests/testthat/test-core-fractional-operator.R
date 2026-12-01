@@ -50,10 +50,17 @@ test_that("the built-in fractional root interpolation agrees with explicit linea
   fem <- nonstationary_fem()
   load_cpp_bindings()
 
+  get_roots <- rSPDE:::get.roots
+  # Older rSPDE releases use linear interpolation and accept only m and beta.
+  linear_roots <- if ("type_interp" %in% names(formals(get_roots))) {
+    function(m, beta) get_roots(m, beta, type_interp = "linear")
+  } else {
+    get_roots
+  }
   for (i in seq_len(nrow(fractional_cases))) {
     beta <- fractional_cases$beta[i]
     m <- fractional_cases$m[i]
-    roots <- rSPDE:::get.roots(m, beta, type_interp = "linear")
+    roots <- linear_roots(m, beta)
     expected <- cpp_fractional_ops_with_roots_bind(
       fem$C, fem$Ci, fem$G, beta, m, fem$tau, fem$theta_kappa, fem$B_kappa,
       roots$rb, roots$rc, roots$factor

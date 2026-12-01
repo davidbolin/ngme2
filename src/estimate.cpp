@@ -29,6 +29,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <utility>
 
 using Eigen::MatrixXd;
 using Eigen::SparseMatrix;
@@ -395,6 +396,11 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
   std::vector<double> last_std_ratio(n_params, 0.0);
   std::vector<double> last_slopes(n_params, 0.0);
   bool last_trend_ready = false;
+  bool search_checked = false;
+  bool stationarity_ready = false;
+  std::vector<bool> stationary_k(n_params, false);
+  std::vector<double> stationary_z(n_params, NA_REAL);
+  std::vector<double> last_mc_ratio(n_params, NA_REAL);
   bool converged_by_param = false;
 
   std::vector<bool> converge(n_params, false);
@@ -866,6 +872,7 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
       }
 
       if (param_conv_check && curr_batch + 1 >= n_min_batch) {
+        search_checked = true;
         converge =
             check_conv(win_means, win_vars, n_slope_check - 1, n_slope_check,
                        std_lim, trend_lim, par_names, print_check_info,
@@ -883,6 +890,7 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
         // over checkpoints. Skipped for optimisers with no preconditioner.
         std::vector<bool> mc_ok(n_params, true);
         bool mc_checked = false;
+        std::fill(last_mc_ratio.begin(), last_mc_ratio.end(), NA_REAL);
         // Precision belongs to the polish phase in stationarity mode. Leaving
         // it here would defeat the point: the search would still have to wait
         // for the Monte Carlo error of the running estimate to come down, which
@@ -902,6 +910,7 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
                                ? (0.7 * mc_smooth(k) + 0.3 * mc_se(k))
                                : mc_se(k);
             mc_checked = true;
+            last_mc_ratio[k] = mc_smooth(k) / se_smooth(k);
             mc_ok[k] = (mc_smooth(k) <= mc_se_lim * se_smooth(k));
           }
           if (mc_checked)
@@ -923,14 +932,14 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
         // second half, to within its own Monte Carlo error? Scaled by the noise
         // rather than by an absolute rate, so a short window cannot pass it by
         // being uninformative.
-        std::vector<bool> stationary_k(n_params, false);
-        std::vector<double> stationary_z(n_params, NA_REAL);
+        std::fill(stationary_k.begin(), stationary_k.end(), false);
+        std::fill(stationary_z.begin(), stationary_z.end(), NA_REAL);
         // Running signed / absolute half-differences, per parameter. A parameter
         // still travelling toward stationarity moves the SAME way at successive
         // checkpoints, so |sum| / sum|.| stays near 1; one that has settled but
         // wanders in a flat direction cancels and the ratio collapses.
 
-        bool stationarity_ready = false;
+        stationarity_ready = false;
         {
           const int L = (int)hist_mean.size();
           const int navail = L - hist_floor;
@@ -1708,63 +1717,76 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
           : true;
   if (!all_converge && any_conv_check && n_chains > 1 && warn_no_convergence) {
     std::string failing;
-    for (int i = 0; i < n_params && i < (int)par_names.size(); i++) {
-      bool ok = true;
-      if (R_hat_conv_check && !last_conv_rhat[i])
-        ok = false;
-      if (trend_std_conv_check && (!last_trend_ready || !last_conv_trend_std[i]))
-        ok = false;
-      if (!ok) {
-        if (!failing.empty())
-          failing += ", ";
-        failing += par_names[i];
+    auto append = [](std::string& list, const std::string& item) {
+      if (!list.empty()) list += ", ";
+      list += item;
+    };
+    if (!search_checked) {
+      failing = "no eligible checkpoint";
+    } else {
+      if (stationarity_mode && !stationarity_ready)
+        append(failing, "insufficient stationarity history");
+      if (trend_std_conv_check && !last_trend_ready)
+        append(failing, "insufficient drift history");
+      for (int i = 0; i < n_params; ++i) {
+        std::string reasons;
+        if (R_hat_conv_check && !last_conv_rhat[i]) append(reasons, "R_hat");
+        if (stationarity_mode && stationarity_ready && !stationary_k[i] &&
+            !(stat_dir_init && stat_flat[i]))
+          append(reasons, "stationarity");
+        if (trend_std_conv_check && last_trend_ready) {
+          if (last_rel_drift[i] > trend_rel_lim) append(reasons, "drift/100");
+          if (use_std_check && last_std_ratio[i] > std_lim) append(reasons, "std/mean");
+        }
+        if (last_mc_ratio[i] > mc_se_lim) append(reasons, "MC precision");
+        if (!reasons.empty()) {
+          const std::string name = i < (int)par_names.size() ? par_names[i] : "?";
+          append(failing, name + " (" + reasons + ")");
+        }
       }
+      if (failing.empty())
+        failing = "only " + std::to_string(consec_converged) + " of " +
+                  std::to_string(n_conv_batch) + " consecutive checkpoints passed";
     }
-    if (failing.empty())
-      failing = "(criteria never held on " + std::to_string(n_conv_batch) +
-                " consecutive checkpoints)";
-    Rcpp::warning("ngme: convergence was NOT reached in %d iterations. Still "
-                  "failing: %s. Estimates may be unreliable -- increase "
+    Rcpp::warning("ngme: convergence was NOT reached in %d iterations. Last "
+                  "checkpoint: %s. Estimates may be unreliable -- increase "
                   "'iterations', or inspect traceplot().",
                   steps_at_convergence, failing.c_str());
   }
 
   if (all_converge && n_chains > 1) {
-    Rcpp::Rcout << "Convergence criteria summary:\n";
-
-    {
-      if (R_hat_conv_check) {
-        Rcpp::Rcout << "  - R_hat threshold: max_R_hat = " << max_R_hat << "\n";
+    Rcpp::Rcout << "Convergence criteria summary (" << conv_criterion << " search):\n";
+    if (R_hat_conv_check)
+      Rcpp::Rcout << "  - R_hat threshold: " << max_R_hat << "\n";
+    if (stationarity_mode)
+      Rcpp::Rcout << "  - Stationarity move/reference threshold: "
+                  << stationarity_ratio_lim << "\n";
+    if (trend_std_conv_check) {
+      Rcpp::Rcout << "  - Drift per 100 iterations threshold: " << trend_rel_lim << "\n";
+      if (use_std_check) Rcpp::Rcout << "  - std/mean threshold: " << std_lim << "\n";
+    }
+    Rcpp::Rcout << "  Per-parameter status:\n";
+    for (int i = 0; i < n_params; ++i) {
+      Rcpp::Rcout << "    * " << par_names[i] << ":";
+      if (R_hat_conv_check)
+        Rcpp::Rcout << " R_hat=" << final_R_hat(i);
+      if (stationarity_mode) {
+        Rcpp::Rcout << " stationarity move/reference=";
+        if (R_finite(stationary_z[i]))
+          Rcpp::Rcout << stationary_z[i];
+        else
+          Rcpp::Rcout << "unavailable";
+        if (stat_dir_init && stat_flat[i])
+          Rcpp::Rcout << " (flat direction, excluded)";
       }
       if (trend_std_conv_check) {
-        Rcpp::Rcout << "  - Trend/Std thresholds: std_lim = " << std_lim
-                    << ", trend_lim = " << trend_lim
-                    << ", window (stop points) = " << n_slope_check << "\n";
+        Rcpp::Rcout << " drift/100=" << last_rel_drift[i];
+        if (use_std_check) Rcpp::Rcout << " std/mean=" << last_std_ratio[i];
       }
-
-      Rcpp::Rcout << "  Per-parameter status (R_hat | std/mean | slope):\n";
-      for (int i = 0; i < n_params; i++) {
-        Rcpp::Rcout << "    * " << par_names[i] << ": ";
-        bool printed_any = false;
-        if (R_hat_conv_check) {
-          Rcpp::Rcout << "R_hat=" << std::fixed << std::setprecision(3)
-                      << final_R_hat(i)
-                      << (last_conv_rhat[i] ? " (ok)" : " (fail)");
-          printed_any = true;
-        }
-        if (trend_std_conv_check && last_trend_ready) {
-          if (printed_any)
-            Rcpp::Rcout << "; ";
-          Rcpp::Rcout << "std/mean=" << std::setprecision(3)
-                      << last_std_ratio[i]
-                      << (last_conv_trend_std[i] ? " (ok)" : " (fail)") << ", ";
-          Rcpp::Rcout << "t=" << std::setprecision(3) << last_tstats[i] << ", ";
-        Rcpp::Rcout << "slope=" << std::setprecision(3) << last_slopes[i]
-                    << (std::abs(last_slopes[i]) <= trend_lim ? " (ok)"
-                                                              : " (fail)");
-        }
-        Rcpp::Rcout << "\n";
-      }
+      if (R_finite(last_mc_ratio[i]))
+        Rcpp::Rcout << " MC error/reference=" << last_mc_ratio[i]
+                    << " (limit " << mc_se_lim << ")";
+      Rcpp::Rcout << "\n";
     }
   }
 
@@ -2126,48 +2148,57 @@ int set_openmp_threads(int n) {
 // indistinguishable from a fit that did no work.
 // [[Rcpp::export]]
 Rcpp::NumericVector factorization_timing(bool reset = false) {
-  Rcpp::NumericVector out = Rcpp::NumericVector::create(
+  const std::pair<const char*, double> counters[] = {
 #ifdef NGME_PHASE_TIMING
-      Rcpp::_["enabled"] = 1.0,
+      {"enabled", 1.0},
 #else
-      Rcpp::_["enabled"] = 0.0,
+      {"enabled", 0.0},
 #endif
-      Rcpp::_["qq_numeric"] = ngme_timing::qq_numeric_us().load() * 1e-6,
-      Rcpp::_["qq_symbolic"] = ngme_timing::qq_symbolic_us().load() * 1e-6,
-      Rcpp::_["k_numeric"] = ngme_timing::k_numeric_us().load() * 1e-6,
-      Rcpp::_["k_symbolic"] = ngme_timing::k_symbolic_us().load() * 1e-6,
-      Rcpp::_["op_build"] = ngme_timing::op_build_us().load() * 1e-6,
-      Rcpp::_["op_dK"] = ngme_timing::op_dK_us().load() * 1e-6,
-      Rcpp::_["op_trace"] = ngme_timing::op_trace_us().load() * 1e-6,
-      Rcpp::_["grad_total"] = ngme_timing::grad_total_us().load() * 1e-6,
-      Rcpp::_["grad_sampleV"] = ngme_timing::grad_sampleV_us().load() * 1e-6,
-      Rcpp::_["grad_sampleW"] = ngme_timing::grad_sampleW_us().load() * 1e-6,
-      Rcpp::_["grad_rbtrace"] = ngme_timing::grad_rbtrace_us().load() * 1e-6,
-      Rcpp::_["rb_qu_solve"] = ngme_timing::rb_qu_solve_us().load() * 1e-6,
-      Rcpp::_["rb_product"] = ngme_timing::rb_product_us().load() * 1e-6,
-      Rcpp::_["rb_calls"] = (double)ngme_timing::rb_calls().load(),
-      Rcpp::_["rb_sec_K"] = ngme_timing::rb_sec_K_us().load() * 1e-6,
-      Rcpp::_["rb_sec_sigma"] = ngme_timing::rb_sec_sigma_us().load() * 1e-6,
-      Rcpp::_["rb_sec_Z"] = ngme_timing::rb_sec_Z_us().load() * 1e-6,
-      Rcpp::_["rb_sec_noise"] = ngme_timing::rb_sec_noise_us().load() * 1e-6,
-      Rcpp::_["qq_assemble"] = ngme_timing::qq_assemble_us().load() * 1e-6,
-      Rcpp::_["qq_prod"] = ngme_timing::qq_prod_us().load() * 1e-6,
-      Rcpp::_["qq_add"] = ngme_timing::qq_add_us().load() * 1e-6,
-      Rcpp::_["qq_measure"] = ngme_timing::qq_measure_us().load() * 1e-6,
-      Rcpp::_["rmvn"] = ngme_timing::rmvn_us().load() * 1e-6,
-      Rcpp::_["set_param"] = ngme_timing::set_param_us().load() * 1e-6,
-      Rcpp::_["samplew"] = ngme_timing::samplew_us().load() * 1e-6,
-      Rcpp::_["sw_ensureQQ"] = ngme_timing::sw_ensureQQ_us().load() * 1e-6,
-      Rcpp::_["sw_M"] = ngme_timing::sw_M_us().load() * 1e-6,
-      Rcpp::_["sw_G"] = ngme_timing::sw_G_us().load() * 1e-6,
-      Rcpp::_["sw_H"] = ngme_timing::sw_H_us().load() * 1e-6,
-      Rcpp::_["grad_V"] = ngme_timing::grad_V_us().load() * 1e-6,
-      Rcpp::_["grad_score"] = ngme_timing::grad_score_us().load() * 1e-6,
-      Rcpp::_["grad_assemble"] = ngme_timing::grad_assemble_us().load() * 1e-6,
-      Rcpp::_["grad_prec_lat"] = ngme_timing::grad_prec_lat_us().load() * 1e-6,
-      Rcpp::_["grad_prec_ZGN"] = ngme_timing::grad_prec_ZGN_us().load() * 1e-6,
-      Rcpp::_["grad_prec_merr"] = ngme_timing::grad_prec_merr_us().load() * 1e-6,
-      Rcpp::_["opt_step"] = ngme_timing::opt_step_us().load() * 1e-6);
+      {"qq_numeric", ngme_timing::qq_numeric_us().load() * 1e-6},
+      {"qq_symbolic", ngme_timing::qq_symbolic_us().load() * 1e-6},
+      {"k_numeric", ngme_timing::k_numeric_us().load() * 1e-6},
+      {"k_symbolic", ngme_timing::k_symbolic_us().load() * 1e-6},
+      {"op_build", ngme_timing::op_build_us().load() * 1e-6},
+      {"op_dK", ngme_timing::op_dK_us().load() * 1e-6},
+      {"op_trace", ngme_timing::op_trace_us().load() * 1e-6},
+      {"grad_total", ngme_timing::grad_total_us().load() * 1e-6},
+      {"grad_sampleV", ngme_timing::grad_sampleV_us().load() * 1e-6},
+      {"grad_sampleW", ngme_timing::grad_sampleW_us().load() * 1e-6},
+      {"grad_rbtrace", ngme_timing::grad_rbtrace_us().load() * 1e-6},
+      {"rb_qu_solve", ngme_timing::rb_qu_solve_us().load() * 1e-6},
+      {"rb_product", ngme_timing::rb_product_us().load() * 1e-6},
+      {"rb_calls", (double)ngme_timing::rb_calls().load()},
+      {"rb_sec_K", ngme_timing::rb_sec_K_us().load() * 1e-6},
+      {"rb_sec_sigma", ngme_timing::rb_sec_sigma_us().load() * 1e-6},
+      {"rb_sec_Z", ngme_timing::rb_sec_Z_us().load() * 1e-6},
+      {"rb_sec_noise", ngme_timing::rb_sec_noise_us().load() * 1e-6},
+      {"qq_assemble", ngme_timing::qq_assemble_us().load() * 1e-6},
+      {"qq_prod", ngme_timing::qq_prod_us().load() * 1e-6},
+      {"qq_add", ngme_timing::qq_add_us().load() * 1e-6},
+      {"qq_measure", ngme_timing::qq_measure_us().load() * 1e-6},
+      {"rmvn", ngme_timing::rmvn_us().load() * 1e-6},
+      {"set_param", ngme_timing::set_param_us().load() * 1e-6},
+      {"samplew", ngme_timing::samplew_us().load() * 1e-6},
+      {"sw_ensureQQ", ngme_timing::sw_ensureQQ_us().load() * 1e-6},
+      {"sw_M", ngme_timing::sw_M_us().load() * 1e-6},
+      {"sw_G", ngme_timing::sw_G_us().load() * 1e-6},
+      {"sw_H", ngme_timing::sw_H_us().load() * 1e-6},
+      {"grad_V", ngme_timing::grad_V_us().load() * 1e-6},
+      {"grad_score", ngme_timing::grad_score_us().load() * 1e-6},
+      {"grad_assemble", ngme_timing::grad_assemble_us().load() * 1e-6},
+      {"grad_prec_lat", ngme_timing::grad_prec_lat_us().load() * 1e-6},
+      {"grad_prec_ZGN", ngme_timing::grad_prec_ZGN_us().load() * 1e-6},
+      {"grad_prec_merr", ngme_timing::grad_prec_merr_us().load() * 1e-6},
+      {"opt_step", ngme_timing::opt_step_us().load() * 1e-6},
+  };
+  const int n = sizeof(counters) / sizeof(counters[0]);
+  Rcpp::NumericVector out(n);
+  Rcpp::CharacterVector names(n);
+  for (int i = 0; i < n; ++i) {
+    names[i] = counters[i].first;
+    out[i] = counters[i].second;
+  }
+  out.names() = names;
   if (reset) {
     ngme_timing::qq_numeric_us().store(0);
     ngme_timing::qq_symbolic_us().store(0);

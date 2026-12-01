@@ -158,9 +158,8 @@ The starting probe budget; with \code{trace_adapt = TRUE} it is retuned during t
 \item{polish_iterations}{maximum iterations of the post-convergence polish,
 whose averaged iterates (Polyak-Ruppert) are the reported estimate. It is a
 cap and the polish stops earlier once the precision and drift tests pass.
-The polish runs only if the search converged. A search that exhausts
-\code{iterations} gets no polish at all, and its estimate is the last-batch
-mean rather than an average. The budget is capped at the iterations actually
+The polish runs only after search convergence. Without polish the
+estimate uses the final iterate of each chain. The budget is capped at the iterations actually
 run only under \code{conv_criterion = "drift"}; under \code{"stationarity"}
 (the default) the full \code{polish_iterations} is available however short
 the search was.}
@@ -364,11 +363,11 @@ Its cost is a fixed amount of extra symbolic work at setup, so pass
 
 \item{robust}{use robust mode in the backend optimizer/model updates}
 
-\item{nig_param_std}{coordinates the optimiser uses for stationary NIG
-  measurement noise, following Cabral, Bolin and Rue (2023). They apply when
-  the measurement noise is NIG with scalar, free and stationary \code{mu},
-  \code{sigma} and \code{nu}, unshifted \code{nu} and no correlation;
-  otherwise the native coordinates are used. In the native parameters the
+\item{nig_param_std}{optimizer coordinates for latent and measurement NIG
+  noise, following Cabral, Bolin and Rue (2023). The transformation requires
+  one free coefficient each for \code{mu}, \code{sigma} and \code{nu}, with
+  unshifted \code{nu}. Measurement noise must also be uncorrelated with
+  constant unit bases. Other components use native coordinates. The native
   variance \code{h(sigma^2 + mu^2/nu)} is shared by all three, giving a long
   flat ridge; these coordinates turn that ridge into an axis. Only the
   optimiser's coordinates change and the objective, the priors and the
@@ -418,7 +417,8 @@ diagnostic is attempted (default 1).}
 
 \item{n_slope_check}{number of checkpoints used as the regression window for the trend test}
 
-\item{trend_std_conv_check}{enable the trend/std diagnostic (uses \code{std_lim}, \code{trend_lim}, \code{n_slope_check})}
+\item{trend_std_conv_check}{enable the drift-rate test under \code{conv_criterion = "drift"}
+(uses \code{trend_rel_lim}, \code{n_slope_check}, and optionally \code{std_lim}).}
 
 \item{std_lim}{maximum allowed standard deviation}
 
@@ -427,9 +427,8 @@ for the fitted slope's t-statistic; it no longer gates convergence.}
 
 \item{trend_rel_lim}{how fast a parameter must actually be MOVING before a
 detectable drift counts as non-convergence, as a fraction of the parameter's
-own scale per 100 iterations The default 0.01 reads as "1\% of itself per
-100 iterations". A parameter fails the trend test only when its drift is
-both statistically detectable and faster than this.}
+own scale per 100 iterations. The default 0.01 reads as "1\% of itself per
+100 iterations". The drift test fails when the estimated rate exceeds this limit.}
 
 \item{use_std_check}{include the relative-standard-deviation part of the trend/std
 diagnostic. The raw coefficient of variation conflates chain disagreement with
@@ -453,7 +452,7 @@ at the first checkpoint where the drift criterion passes. Defaults to FALSE.}
 (\code{stepsize_control}). It does not gate the stationarity criterion,
 which uses \code{stationarity_ratio_lim}.}
 
-\item{stationarity_window}{length of the comparison window, in checkpoints.
+\item{stationarity_window}{length of the comparison window in sub-batch means.
 \code{0} (default) derives it from the measured correlation length.}
 
 \item{stationarity_eff}{effective samples per half-window when the window is
@@ -463,13 +462,17 @@ derived (default 1.5).}
 the step the polish starts from (default 0.25).}
 
 \item{stationarity_ratio_lim}{how far a parameter may move between the two
-halves of the window, as a multiple of \code{se_stat} (default 1.0).}
+halves of the window, as a multiple of the reference described above (default 1.0).}
 
-\item{stationarity_dir_lim}{a parameter failing the magnitude test is called a
-flat direction and is excluded from the stopping rule and reported, only if its
-successive half-differences cancel, \code{|sum| / sum|.|} below this
-(default 0.5). One still travelling toward stationarity moves the same way
-each time and keeps the ratio high.}
+\item{stationarity_dir_lim}{directionality threshold for classifying a parameter
+that fails the stationarity magnitude test as a flat direction. Let \code{d}
+be its last \code{n} signed half-window differences and
+\code{dir = abs(sum(d)) / sum(abs(d))}. With \code{stationarity_dir_scaled = TRUE}
+(default), the classification requires \code{dir * sqrt(n) < stationarity_dir_lim}.
+With scaling disabled, it requires \code{dir < stationarity_dir_lim}.
+The default limit is \code{0.5 * sqrt(6)}, equivalent to a raw ratio below
+0.5 at the default scaled history length of six. For that raw cutoff with
+scaling disabled, set \code{stationarity_dir_lim = 0.5}.}
 
 \item{stationarity_min_checks}{checkpoints of history required before a
 parameter may be called a flat direction (default 6).}
@@ -486,15 +489,22 @@ direction this errs in is premature release of a drifting parameter.}
 \item{conv_criterion}{which stopping rule the search phase uses:
 \code{"stationarity"} (default) or \code{"drift"}.}
 
-\item{mc_se_conv_check}{use the Monte Carlo standard-error diagnostic as an
-additional convergence condition during the search phase (default TRUE).}
+\item{mc_se_conv_check}{add a Monte Carlo precision check to a multi-chain
+\code{conv_criterion = "drift"} search with \code{precond_sgd()} (default
+TRUE). It requires \code{R_hat_conv_check} or \code{trend_std_conv_check}
+to be enabled. With both disabled, the search runs its full budget without
+a non-convergence warning. For an eligible checkpoint, precision is checked
+for parameters with finite Monte Carlo error and a positive finite reference
+once the settling period after a step-size reduction has elapsed.
+The stationarity search and polish precision test are independent of this flag.}
 
 \item{mc_se_lim}{target for the polish, as a multiple of the statistical
 error: it runs until the Monte Carlo error of the reported average falls
 under \code{mc_se_lim * se_stat}. Total error is then about
 \code{sqrt(1 + mc_se_lim^2) * se_stat} and the cost goes as
 \code{1 / mc_se_lim^2}, so tightening it is quadratically expensive for a
-shrinking return. It touches only the polish phace, the search is unaffected.}
+shrinking return. The default is 0.7. This is also the limit for the
+optional drift-search precision check described under \code{mc_se_conv_check}.}
 
 \item{max_stepsize_decays}{maximum number of precision-driven step-size reductions
 (default 1).}
@@ -533,21 +543,27 @@ These are configurations for \code{ngme}
 optimization process.
 }
 \details{
-Convergence diagnostics (multi-chain):
-* R-hat: per-parameter Gelman–Rubin statistic; passes if \code{R_hat <= max_R_hat}.
-* Trend: fits a weighted linear trend over a window of \code{n_slope_check} points
-  and passes when the drift is slower than \code{trend_rel_lim}, as relative
-  movement per 100 iterations. This is scale-free and independent of
-  \code{n_batch}. \code{use_std_check = TRUE} additionally requires
-  \code{sqrt(var)/|mean| <= std_lim}.
-  The window points are sub-batch means spread evenly over the SECOND HALF of the run so
-  far, so the test is available from the first checkpoint and never regresses through the
-  optimiser's initial transient.
-Checks are evaluated every \code{iters_per_check} iterations. A parameter is marked
-converged only if every enabled parameter-level diagnostic (R-hat and Trend/Std) passes, so a
-single diagnostic cannot declare convergence on its own; the run stops when all parameters
-converge. Disable a diagnostic
-(\code{R_hat_conv_check = FALSE} or \code{trend_std_conv_check = FALSE}) to drop it from the
-requirement. The criteria must hold on \code{n_conv_batch} consecutive checkpoints, since a
-single passing checkpoint is weak evidence.
+Multi-chain fits check the search every \code{iters_per_check} iterations.
+All active criteria must pass for every parameter at \code{n_conv_batch}
+consecutive checkpoints. Both search rules can use the per-parameter
+Gelman--Rubin statistic (\code{R_hat <= max_R_hat}).
+
+The default \code{"stationarity"} rule compares parameter means in the two
+halves of a recent window. The absolute difference must be at most
+\code{stationarity_ratio_lim} times the larger of the complete-data
+standard-error reference and the estimated Monte Carlo error of the
+difference. The rule allows non-directional movement classified as a flat
+direction. The \code{"drift"} rule instead uses \code{trend_std_conv_check}
+to test the fitted drift per 100 iterations against \code{trend_rel_lim}.
+With the drift-rate test enabled, \code{use_std_check} adds a relative
+standard deviation check. With either \code{R_hat_conv_check} or
+\code{trend_std_conv_check} enabled, \code{mc_se_conv_check} can also
+check Monte Carlo precision for \code{precond_sgd()}.
+
+After the search converges, the polish averages further iterates. With a
+precision reference, it can stop early after two consecutive passing
+checkpoints. The precision test compares the Monte Carlo error of the
+average with \code{mc_se_lim * se_stat} and checks for drift once four
+complete polish batches are available. A single-chain fit runs the search
+budget and returns its final iterate.
 }

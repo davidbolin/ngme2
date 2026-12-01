@@ -43,9 +43,9 @@
   where it previously stalled. New `control_opt(precond_meas_sigma = ,
   fisher_refresh_every = )` select this curvature (`"auto"`, `"fisher"` or
   `"complete"`) and how often it is recomputed.
-* `control_opt(nig_param_std = )` now applies to NIG measurement noise; it is
-  not applied to latent NIG noise. For such fits `attr(fit, "chain_params")`
-  and `conv_diag` hold the optimiser's coordinates for `mu`, `sigma` and `nu`.
+* `control_opt(nig_param_std = )` applies to eligible latent and measurement
+  NIG noise. For these components, `attr(fit, "chain_params")` and
+  `conv_diag` use optimizer coordinates for `mu`, `sigma` and `nu`.
 
 * Remove `moving_window` from `ngme()`. It was declared and documented ("return
   the average estimation of last .. iterations") but never read anywhere in the
@@ -63,8 +63,8 @@
 * Fix `n_burnin` being silently dropped in `cross_validation()`. 
 * Live diagnostics (`[iter ...]`, `[stationarity]`, `[polish]`) now go to
   stderr via `REprintf` rather than stdout. 
-* The polish phase's geometric decay now starts from the step size the search
-  was using. `polish_stepsize_factor` defaults to 1.0.
+* The polish starts from the search step size and applies polynomial decay
+  with a step-size floor. `polish_stepsize_factor` defaults to 1.0.
 * Trajectory continuation now requires the same model.
 * Parallelise the gradient computation over replicates. 
 * Fix the advection term of the non-separable `spacetime()` model, which was
@@ -80,15 +80,12 @@
 * Convergence is now decided in two phases, which separates two questions the
   old rule ran together. `control_opt(conv_criterion = )` selects between them
   and defaults to the new `"stationarity"`.
-  - The SEARCH phase stops as soon as the chains have settles: a Geweke
-    split-half comparison of the running mean, per parameter, computed on the
-    second half of the history so the burn-in transient leaves the comparison
-    window as the run proceeds.
-  - The POLISH phase then reduces the step size geometrically and averages the 
-    iterates (Polyak-Ruppert, which was already what the reported estimate is) 
-    and runs until that average is precise. it stops when the Monte Carlo error
-    of the estimate falls below `mc_se_lim * se_stat`, i.e. when the Monte Carlo
-    error is a fraction of the statistical error the data can support.
+  - The search compares the two halves of a recent window for each parameter.
+    Movement is measured against the larger of the complete-data uncertainty
+    reference and the Monte Carlo error of the difference.
+  - The polish averages iterates with a polynomially decaying step size.
+    With a precision reference, it can stop once the Monte Carlo error meets
+    `mc_se_lim * se_stat` and the drift check passes when available.
 * Very short runs now report non-convergence rather than claiming it. The
   stationarity test needs enough sub-batch history to split into two halves, so
   a fit given only a few dozen iterations warns instead of declaring success. 
@@ -111,14 +108,11 @@
   Each chain's own latent state (`W`, and the mixing variables `V`) is carried
   over too: `start` holds the chain average of those.
   `control_opt(continue_chains = FALSE)` restores the previous behaviour.
-* Convergence gained a third clause: the estimate must be precise, not merely
-  stationary. R-hat and the trend test say the chains reached the same stationary
-  distribution and stopped drifting; neither says the answer is pinned down, because
-  constant-step SGD settles into a distribution whose width is set by the step size
-  rather than by the data. `control_opt(mc_se_conv_check = , mc_se_lim = )` requires the
-  Monte Carlo error of the reported estimate to be at most `mc_se_lim` (default 0.5) of
-  `se_stat = sqrt(diag(P^-1))`, the standard error the data supports, read from the
-  preconditioner.
+* In a multi-chain drift search with `precond_sgd()`, `mc_se_conv_check` adds
+  a precision check when either `R_hat_conv_check` or `trend_std_conv_check`
+  is enabled. Its threshold is `mc_se_lim` (default 0.7) times the
+  preconditioner's standard-error reference. Under the stationarity search,
+  precision is checked during polish independently of `mc_se_conv_check`.
 * Measurement-noise parameter names are prefixed `meas_`. A latent noise and the
   measurement noise both have `mu`/`sigma`/`nu`, so `par_names` could contain `sigma_1`
   twice and anything keyed by name silently merged two unrelated parameters.
@@ -126,10 +120,9 @@
   spanning the second half of the run) instead of over the current batch alone, and
   `n_conv_batch` defaults to 2 rather than 1. 
 * The convergence trend test gained a magnitude floor, `control_opt(trend_rel_lim = )`
-  (default 0.01). A parameter now fails the test only when its drift is both
-  statistically detectable (`|slope|/se > trend_lim`) and materially fast, moving more
-  than `trend_rel_lim` of its own scale (`|mean| + sd`) per 100 iterations. It is a rate,
-  not a movement per regression window.
+  (default 0.01). The drift test fails when the estimated movement per 100
+  iterations exceeds this fraction of the parameter scale (`|mean| + sd`).
+  The slope t-statistic remains available as a diagnostic.
 * The trend window is now built from sub-batch means spread evenly over the second half
   of the run so far, instead of the last `n_slope_check` whole checkpoints. It is
   therefore available at the first checkpoint rather than the `n_slope_check`-th. 

@@ -532,3 +532,22 @@ test_that("the symbolic factorization is not repeated for a fixed sparsity patte
   expect_equal(unname(counters[["QQ_analyzes"]]), 0)
   expect_lte(counters[["K_analyzes"]], 4)
 })
+
+test_that("factorization timings retain their named numeric interface and reset", {
+  timing <- ngme2:::factorization_timing(reset = TRUE)
+  expect_type(timing, "double")
+  expect_named(timing, c(
+    "enabled", "qq_numeric", "qq_symbolic", "k_numeric", "k_symbolic",
+    "op_build", "op_dK", "op_trace", "grad_total", "grad_sampleV",
+    "grad_sampleW", "grad_rbtrace", "rb_qu_solve", "rb_product", "rb_calls",
+    "rb_sec_K", "rb_sec_sigma", "rb_sec_Z", "rb_sec_noise", "qq_assemble",
+    "qq_prod", "qq_add", "qq_measure", "rmvn", "set_param", "samplew",
+    "sw_ensureQQ", "sw_M", "sw_G", "sw_H", "grad_V", "grad_score",
+    "grad_assemble", "grad_prec_lat", "grad_prec_ZGN", "grad_prec_merr",
+    "opt_step"
+  ))
+  expect_true(all(is.finite(timing) & timing >= 0))
+  fresh <- ngme2:::factorization_timing()
+  expect_identical(fresh[1], timing[1])
+  expect_true(all(fresh[-1] == 0))
+})

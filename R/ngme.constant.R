@@ -13,11 +13,11 @@ ngme_noise_types <- function() {
 ngme_model_types <- function() {
     c(
         "iid", "re",
-        "ar1", "ar", "arma",
+        "ar1", "ar", "arma", "var1",
         "rw1", "rw2",
         "ou", "matern",
         "tp",
-        "bv", "bv2", "bv_matern",
+        "bv", "bv_matern",
         "spacetime",
         "generic", "generic_ns"
     )

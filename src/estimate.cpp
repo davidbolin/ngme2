@@ -1734,8 +1734,10 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
         if (stationarity_mode && stationarity_ready && !stationary_k[i] &&
             !(stat_dir_init && stat_flat[i]))
           append(reasons, "stationarity");
-        if (trend_std_conv_check && last_trend_ready && !last_conv_trend_std[i])
-          append(reasons, "drift/std");
+        if (trend_std_conv_check && last_trend_ready) {
+          if (last_rel_drift[i] > trend_rel_lim) append(reasons, "drift/100");
+          if (use_std_check && last_std_ratio[i] > std_lim) append(reasons, "std/mean");
+        }
         if (last_mc_ratio[i] > mc_se_lim) append(reasons, "MC precision");
         if (!reasons.empty()) {
           const std::string name = i < (int)par_names.size() ? par_names[i] : "?";
@@ -1769,10 +1771,13 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
       if (R_hat_conv_check)
         Rcpp::Rcout << " R_hat=" << final_R_hat(i);
       if (stationarity_mode) {
-        if (stat_dir_init && stat_flat[i])
-          Rcpp::Rcout << " stationarity=flat direction (excluded)";
+        Rcpp::Rcout << " stationarity move/reference=";
+        if (R_finite(stationary_z[i]))
+          Rcpp::Rcout << stationary_z[i];
         else
-          Rcpp::Rcout << " stationarity move/reference=" << stationary_z[i];
+          Rcpp::Rcout << "unavailable";
+        if (stat_dir_init && stat_flat[i])
+          Rcpp::Rcout << " (flat direction, excluded)";
       }
       if (trend_std_conv_check) {
         Rcpp::Rcout << " drift/100=" << last_rel_drift[i];

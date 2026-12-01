@@ -108,8 +108,9 @@
   Each chain's own latent state (`W`, and the mixing variables `V`) is carried
   over too: `start` holds the chain average of those.
   `control_opt(continue_chains = FALSE)` restores the previous behaviour.
-* Under the drift search, `mc_se_conv_check` enables a precision check for
-  `precond_sgd()`. Its threshold is `mc_se_lim` (default 0.7) times the
+* In a multi-chain drift search with `precond_sgd()`, `mc_se_conv_check` adds
+  a precision check when either `R_hat_conv_check` or `trend_std_conv_check`
+  is enabled. Its threshold is `mc_se_lim` (default 0.7) times the
   preconditioner's standard-error reference. Under the stationarity search,
   precision is checked during polish independently of `mc_se_conv_check`.
 * Measurement-noise parameter names are prefixed `meas_`. A latent noise and the

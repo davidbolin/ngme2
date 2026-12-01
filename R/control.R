@@ -16,8 +16,10 @@
 #' difference. The rule allows non-directional movement classified as a flat
 #' direction. The \code{"drift"} rule instead uses \code{trend_std_conv_check}
 #' to test the fitted drift per 100 iterations against \code{trend_rel_lim}.
-#' It can also check relative standard deviation (\code{use_std_check}) and
-#' Monte Carlo precision (\code{mc_se_conv_check} with \code{precond_sgd()}).
+#' With the drift-rate test enabled, \code{use_std_check} adds a relative
+#' standard deviation check. With either \code{R_hat_conv_check} or
+#' \code{trend_std_conv_check} enabled, \code{mc_se_conv_check} can also
+#' check Monte Carlo precision for \code{precond_sgd()}.
 #'
 #' After the search converges, the polish averages further iterates. With a
 #' precision reference, it can stop early after two consecutive passing
@@ -57,8 +59,13 @@
 #'   at the first checkpoint where the drift criterion passes. Defaults to FALSE.
 #' @param schedule_min_scale minimum multiplier allowed for the scheduled step size
 #'   (default 0.1).
-#' @param mc_se_conv_check enable the search-phase Monte Carlo precision check for
-#'   \code{conv_criterion = "drift"} with \code{precond_sgd()} (default TRUE).
+#' @param mc_se_conv_check add a Monte Carlo precision check to a multi-chain
+#'   \code{conv_criterion = "drift"} search with \code{precond_sgd()} (default
+#'   TRUE). It requires \code{R_hat_conv_check} or \code{trend_std_conv_check}
+#'   to be enabled. With both disabled, the search runs its full budget without
+#'   a non-convergence warning. For an eligible checkpoint, precision is checked
+#'   for parameters with finite Monte Carlo error and a positive finite reference
+#'   once the settling period after a step-size reduction has elapsed.
 #'   The stationarity search and polish precision test are independent of this flag.
 #' @param max_stepsize_decays maximum number of precision-driven step-size reductions
 #'   (default 1).
@@ -171,18 +178,22 @@
 #'   and the operator keeps the budget it was built with. Off by default.
 #' @param stationarity_ratio_lim how far a parameter may move between the two
 #'   halves of the window, as a multiple of the reference described above (default 1.0).
-#' @param stationarity_dir_lim a parameter failing the magnitude test is called a
-#'   flat direction and is excluded from the stopping rule and reported, only if its
-#'   successive half-differences cancel, \code{|sum| / sum|.|} below this
-#'   (default \code{0.5 * sqrt(6)} with scaled directionality). One still travelling toward stationarity moves the same way
-#'   each time and keeps the ratio high.
+#' @param stationarity_dir_lim directionality threshold for classifying a parameter
+#'   that fails the stationarity magnitude test as a flat direction. Let \code{d}
+#'   be its last \code{n} signed half-window differences and
+#'   \code{dir = abs(sum(d)) / sum(abs(d))}. With \code{stationarity_dir_scaled = TRUE}
+#'   (default), the classification requires \code{dir * sqrt(n) < stationarity_dir_lim}.
+#'   With scaling disabled, it requires \code{dir < stationarity_dir_lim}.
+#'   The default limit is \code{0.5 * sqrt(6)}, equivalent to a raw ratio below
+#'   0.5 at the default scaled history length of six. For that raw cutoff with
+#'   scaling disabled, set \code{stationarity_dir_lim = 0.5}.
 #' @param mc_se_lim target for the polish, as a multiple of the statistical
 #'   error: it runs until the Monte Carlo error of the reported average falls
 #'   under \code{mc_se_lim * se_stat}. Total error is then about
 #'   \code{sqrt(1 + mc_se_lim^2) * se_stat} and the cost goes as
 #'   \code{1 / mc_se_lim^2}, so tightening it is quadratically expensive for a
-#'   shrinking return. The default is 0.7. The drift search also uses this
-#'   limit when \code{mc_se_conv_check} is enabled with \code{precond_sgd()}.
+#'   shrinking return. The default is 0.7. This is also the limit for the
+#'   optional drift-search precision check described under \code{mc_se_conv_check}.
 #' @param stationarity_dir_scaled compare \code{dir * sqrt(n)} against
 #'   \code{stationarity_dir_lim} rather than \code{dir} alone, and hold the
 #'   direction history to \code{stationarity_min_checks} rather than twice it.

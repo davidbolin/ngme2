@@ -9,5 +9,5 @@ Suggests: knitr, rmarkdown, INLA, RcppEigen, sf, inlabru, dplyr, plyr,
         viridis, rSPDE, tidyr, fields, lme4, plotly, usethis, devtools,
         MetricGraph (>= 1.1.2), zoo, mvtnorm, kableExtra, reshape2
 License: GPL (>= 3)
-MD5sum: 6dfe985c9e953b5548366085b4309485
+MD5sum: b92682c159d8a6b09e951623f8c8ff19
 NeedsCompilation: yes

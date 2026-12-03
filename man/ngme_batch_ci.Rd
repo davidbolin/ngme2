@@ -31,8 +31,12 @@ model name, or `"general"` for measurement-noise/fixed-effect block.}
 \item{N}{decorrelation constant in the batch boundary formula.}
 
 \item{apply_transform}{logical; if `TRUE`, inference is first computed in the
-raw optimization space and then mapped to user scale via post-hoc Delta
-method (Post-delta).}
+stored trajectory coordinates and then mapped to model scale with the
+Delta method. For standardized latent NIG parameters this uses the
+joint Jacobian for \eqn{\mu}{mu}, \eqn{\sigma}{sigma} and \eqn{\nu}{nu}. In modes 2 and 3, \eqn{\nu}{nu} has a cusp at zero
+skewness. If the mean skewness coordinate is exactly zero and its
+estimated variance is positive, the \eqn{\nu}{nu} estimate is reported with
+an undefined (NA) Delta-method standard error and confidence interval.}
 
 \item{drop_burnin}{logical; if `TRUE`, discard batch 0.}
 

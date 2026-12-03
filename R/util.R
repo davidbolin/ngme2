@@ -1104,7 +1104,7 @@ get_trajectories <- function(
 
   ngme <- ngme_object$replicates[[1]]
   if (!is.null(model_name) && model_name %in% names(ngme$models)) {
-    traj <- attr(ngme$models[[model_name]], "lat_traj")
+    traj <- ngme_latent_traj(ngme$models[[model_name]], ngme$control_ngme$nig_param_std)
     ts <- get_latent_info(ngme$models[[model_name]])
   } else {
     traj <- attr(ngme, "block_traj")
@@ -1162,6 +1162,7 @@ get_noise_param <- function(noise, prefix) {
 
   if (is_stationary(B)) {
     value <- if (prefix == "mu") theta else exp(theta)
+    if (prefix == "nu") value <- value + (noise$nu_lower_bound %||% 0)
   } else {
     value <- theta
   }

@@ -38,7 +38,12 @@ ngme(
 
 \item{replicate}{factor, used for divide data into different replicates}
 
-\item{start}{starting ngme object (usually object from last fit)}
+\item{start}{fitted ngme object used for initialization. When continuing
+chains in different NIG coordinates, each chain starts at its previous
+model-scale parameters and records a fresh trajectory. Changing
+`nu_lower_bound` requires an intercept-only \eqn{\nu}{nu} basis. Each selected chain must
+start above the new bound. For measurement noise, the gap above that
+bound can be at most 10,000.}
 
 \item{prior_beta}{prior specification for fixed effects (`beta`), created by
 \code{prior_*()} or \code{priors(...)}.}

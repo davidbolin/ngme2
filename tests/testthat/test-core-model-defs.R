@@ -97,3 +97,15 @@ test_that("test bivariate (bv)", {
 
   bv_model
 })
+
+test_that("listed model types are the exported model constructors", {
+  types <- ngme_model_types()
+  expect_setequal(types, c(
+    "iid", "re", "ar1", "ar", "arma", "var1", "rw1", "rw2", "ou", "matern",
+    "tp", "bv", "bv_matern", "spacetime", "generic", "generic_ns"
+  ))
+  expect_identical(anyDuplicated(types), 0L)
+  expect_true(all(vapply(types, function(type) {
+    is.function(getExportedValue("ngme2", type))
+  }, logical(1))))
+})

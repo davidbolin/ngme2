@@ -25,8 +25,8 @@ namespace nig_std {
 // xi from Cabral sec 2.2. Because zeta* = zeta sqrt(eta) gives zeta^2 eta =
 // zeta*^2, xi depends on zeta* alone, and lies in [1/2, 1].
 inline double xi(double zstar) {
-  const double z2 = zstar * zstar;
-  return 1.0 + z2 - std::fabs(zstar) * std::sqrt(1.0 + z2);
+  // The equivalent reciprocal form avoids cancellation at large |zstar|.
+  return 1.0 / (1.0 + std::fabs(zstar) / std::hypot(1.0, zstar));
 }
 
 // native (theta_mu, theta_sigma, theta_nu) -> t

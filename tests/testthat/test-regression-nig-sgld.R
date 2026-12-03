@@ -383,6 +383,41 @@ test_that("continuing on a changed design preserves each chain's raw fixed effec
   }
 })
 
+test_that("warm starts can build a model without continuing its chains", {
+  d <- data.frame(x = 1:12, y = sin(1:12))
+  d$z <- d$x
+  fit <- ngme(y ~ x, data = d, control_opt = control_opt(
+    iterations = 3, burnin = 0, n_parallel_chain = 2, seed = 22,
+    polish_iterations = 0, warn_no_convergence = FALSE))
+  rebuilt <- ngme(y ~ z, data = d, start = fit, control_opt = control_opt(estimation = FALSE))
+  expect_named(rebuilt$replicates[[1]]$feff, c("(Intercept)", "z"))
+  expect_null(attr(rebuilt, "chain_params"))
+})
+
+test_that("fixed-effect histories follow their names across formula reordering", {
+  withr::local_seed(42)
+  d <- data.frame(x = rnorm(24), z = rnorm(24))
+  d$y <- 1 + 3 * d$x - 2 * d$z + rnorm(24, sd = 0.1)
+  ctrl <- control_opt(optimizer = adam(stepsize = 0.001), iterations = 3,
+    burnin = 0, n_parallel_chain = 2, seed = 22,
+    polish_iterations = 0, warn_no_convergence = FALSE)
+  old <- ngme(y ~ x + z, data = d, control_opt = ctrl)
+  new <- ngme(y ~ z + x, data = d, start = old, control_opt = ctrl)
+  previous <- ngme_sgld_samples(old)
+  combined <- ngme_sgld_samples(new)[names(previous)]
+  for (chain in 1:2) {
+    before <- as.matrix(previous[previous$.chain == chain, -(1:3)])
+    after <- as.matrix(combined[combined$.chain == chain, -(1:3)])
+    expect_equal(unname(after[1:4, ]), unname(before))
+    expect_equal(unname(after[5, ]), unname(before[4, ]))
+  }
+  expect_equal(attr(attr(new$replicates[[1]], "block_traj"), "n_prev_iters"), 4L)
+
+  ctrl$continue_chains <- FALSE
+  restarted <- ngme(y ~ z + x, data = d, start = old, control_opt = ctrl)
+  expect_identical(ngme_sgld_samples(restarted)$.iter, rep(1:4, 2))
+})
+
 test_that("the analytic NIG Jacobian agrees with finite differences away from symmetry", {
   for (mode in 1:3) {
     for (skew in c(-0.3, 0.4)) {

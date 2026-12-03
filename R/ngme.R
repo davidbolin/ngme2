@@ -262,7 +262,8 @@ ngme <- function(
     message(paste(capture.output(str(ngme_model$replicates[[1]])), collapse = "\n"))
   }
 
-  if (inherits(start, "ngme")) {
+  append_history <- FALSE
+  if (inherits(start, "ngme") && continue_chains && control_opt$estimation) {
     old_block <- start$replicates[[1]]
     new_block <- ngme_model$replicates[[1]]
     old_coords <- ngme_nig_blocks(old_block)
@@ -270,8 +271,12 @@ ngme <- function(
     old_bounds <- ngme_nu_bounds(old_block)
     new_bounds <- ngme_nu_bounds(new_block)
     same_noise_coords <- identical(old_coords, new_coords) && identical(old_bounds, new_bounds)
-  }
-  if (inherits(start, "ngme") && continue_chains) {
+    old_feff_names <- colnames(old_block$X)
+    new_feff_names <- colnames(new_block$X)
+    # Fixed-length sampling always starts a fresh trajectory.
+    append_history <- same_model && same_noise_coords && !isTRUE(control_opt$fixed_length_sampling) &&
+      setequal(old_feff_names, new_feff_names)
+
     # Suppress the cold-start dispersion for every warm start, whether or not
     # the previous fit carried per-chain parameters.
     control_opt$warm_start_no_jitter <- TRUE
@@ -396,11 +401,6 @@ ngme <- function(
       # owns no rows at all -- use seq_len() rather than `a:b`, which counts
       # backwards when the range is empty and would hand the component a bogus
       # out-of-range row plus a row belonging to its neighbour.
-      # Continue the trajectory ONLY when this fit continues the same model.
-      # Raw trajectories from different coordinate systems cannot be appended.
-      # A sampling helper always owns a fresh path, including its initial state.
-      continue_ok <- same_model && same_noise_coords &&
-        !isTRUE(control_opt$fixed_length_sampling)
       idx <- 0
       for (i in seq_along(ngme_model$replicates[[1]]$models)) {
         n_params <- ngme_model$replicates[[1]]$models[[i]]$n_params
@@ -412,7 +412,7 @@ ngme <- function(
 
         attr(ngme_model$replicates[[1]]$models[[i]], "lat_traj") <-
           .continue_traj(
-            if (continue_ok)
+            if (append_history)
               attr(start$replicates[[1]]$models[[i]], "lat_traj") else NULL,
             lat_traj_chains)
         idx <- idx + n_params
@@ -470,11 +470,17 @@ ngme <- function(
         }
       }
 
+      prev_rows <- NULL
+      if (append_history && !identical(old_feff_names, new_feff_names)) {
+        # Measurement parameters come first; stored betas are already on the raw scale.
+        n_noise <- n_block_params - n_feff
+        prev_rows <- c(seq_len(n_noise), n_noise + match(new_feff_names, old_feff_names))
+      }
       attr(ngme_model$replicates[[1]], "block_traj") <-
         .continue_traj(
-          if (continue_ok)
+          if (append_history)
             attr(start$replicates[[1]], "block_traj") else NULL,
-          block_traj)
+          block_traj, prev_rows)
       attr(outputs, "opt_traj") <- NULL
     } else {
       attr(outputs, "opt_traj") <- NULL
@@ -579,13 +585,16 @@ ngme <- function(
   identical(sig(p$models), sig(n$models))
 }
 
-.continue_traj <- function(prev, new) {
+.continue_traj <- function(prev, new, prev_rows = NULL) {
   if (!is.list(new) || !length(new)) return(new)
   if (!is.list(prev) || !length(prev)) return(new)
   if (length(prev) != length(new)) return(new)
   prev_m <- lapply(prev, as.matrix)
   new_m <- lapply(new, as.matrix)
   if (!all(vapply(prev_m, nrow, 1L) == vapply(new_m, nrow, 1L))) return(new)
+  if (!is.null(prev_rows)) {
+    prev_m <- lapply(prev_m, function(m) m[prev_rows, , drop = FALSE])
+  }
   out <- lapply(seq_along(new_m), function(j) cbind(prev_m[[j]], new_m[[j]]))
   names(out) <- names(new)
   attr(out, "n_prev_iters") <-

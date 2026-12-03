@@ -198,7 +198,8 @@ get_trace_trajectories <- function(
 
   if (name %in% names(ngme$models)) {
     # Get trajectory of parameters of the model
-    traj <- attr(ngme$models[[name]], "lat_traj")
+    traj <- ngme_latent_traj(ngme$models[[name]],
+                             if (apply_transform) ngme$control_ngme$nig_param_std)
     stopifnot(
       "Please run ngme() to estimate the model before using get_trace_trajectories()" = !is.null(traj)
     )
@@ -461,7 +462,7 @@ traceplot <- function(
   ps <- list()
 
   get_latent_traj_and_ts <- function(latent_obj, latent_name = NULL) {
-    traj <- attr(latent_obj, "lat_traj")
+    traj <- ngme_latent_traj(latent_obj, ngme$control_ngme$nig_param_std)
     stopifnot(
       "Please run ngme() to estimate the model before using traceplot()" = !is.null(traj)
     )

@@ -273,8 +273,12 @@ batch_means_ci <- function(
 #' @param M number of retained batches (excluding burn-in batch 0).
 #' @param N decorrelation constant in the batch boundary formula.
 #' @param apply_transform logical; if `TRUE`, inference is first computed in the
-#'   raw optimization space and then mapped to user scale via post-hoc Delta
-#'   method (Post-delta).
+#'   stored trajectory coordinates and then mapped to model scale with the
+#'   Delta method. For standardized latent NIG parameters this uses the
+#'   joint Jacobian for μ, σ and ν. In modes 2 and 3, ν has a cusp at zero
+#'   skewness. If the mean skewness coordinate is exactly zero and its
+#'   estimated variance is positive, the ν estimate is reported with
+#'   an undefined (NA) Delta-method standard error and confidence interval.
 #' @param drop_burnin logical; if `TRUE`, discard batch 0.
 #' @param burnin_iter non-negative integer. Explicitly discard the first
 #'   `burnin_iter` optimization iterations before Xi-style batching.
@@ -317,7 +321,11 @@ ngme_batch_ci <- function(
   )
 
   ret <- if (apply_transform) {
-    .delta_transform_batch_ci(raw_ret, chain_data$transforms)
+    block <- ngme$replicates[[1]]
+    models <- if (name == "all") block$models else block$models[intersect(name, names(block$models))]
+    # Stored measurement trajectories already use native noise coordinates.
+    nig_blocks <- ngme_nig_blocks(block, models, measurement = FALSE)
+    .delta_transform_batch_ci(raw_ret, chain_data$transforms, nig_blocks)
   } else {
     raw_ret
   }
@@ -508,12 +516,16 @@ compute_ngme_CI <- compute_ngme_ci
 #'
 #' Run one additional SGLD stage (warm-started from an existing `ngme` fit),
 #' then extract posterior-like samples from stored trajectories.
+#' Each chain stores its initial state followed by one state per SGLD update.
+#' Burn-in and thinning index only this sampling run. With `thinning = 1`,
+#' each chain returns `iterations + 1 - burnin_iter` states. Optimization
+#' stopping rules and the polish phase are disabled for this helper.
 #'
 #' @param fit existing fitted `ngme` object (can be obtained with any optimizer).
-#' @param iterations optimization iterations for the SGLD stage.
+#' @param iterations number of updates for each SGLD chain.
 #' @param optimizer optimizer for the sampling stage; must be `sgld(...)`.
 #' @param burnin burn-in iterations before optimization.
-#' @param n_batch number of optimization checkpoints.
+#' @param n_batch deprecated checkpoint count. Use `iters_per_check` in `...`.
 #' @param n_parallel_chain number of parallel chains.
 #' @param alpha polynomial schedule exponent used by `poly_decay(alpha, t0)`.
 #' @param t0 non-negative schedule offset.
@@ -535,10 +547,11 @@ compute_ngme_CI <- compute_ngme_ci
 #' @param combine_chains logical; if `TRUE`, return one combined data.frame,
 #'   otherwise return one data.frame per chain.
 #' @param control_opt optional pre-built `control_opt` object for the SGLD
-#'   stage. If supplied, it is used directly (with `store_traj` forced to
-#'   `TRUE`).
+#'   stage. Its iteration budget, optimizer and coordinate setting are used.
+#'   Sampling always stores a fresh trajectory and runs the full budget.
 #' @param ... additional arguments forwarded to [control_opt()] when
-#'   `control_opt` is `NULL`.
+#'   `control_opt` is `NULL`. By default `nig_param_std` and `standardize_fixed` are inherited from
+#'   `fit`. An explicit change preserves each continued chain's model-scale start.
 #'
 #' @return A data.frame (or list of data.frames) from [ngme_sgld_samples()]
 #' with extra attributes `refit`, `refit_control_opt`, and `refit_source`.
@@ -548,7 +561,7 @@ compute_ngme_sgld_samples <- function(
     iterations = 4000,
     optimizer = sgld(stepsize = 0.01, temperature = 1),
     burnin = 100,
-    n_batch = 20,
+    n_batch = NULL,
     n_parallel_chain = 4,
     alpha = 0.6,
     t0 = 10,
@@ -602,6 +615,8 @@ compute_ngme_sgld_samples <- function(
           n_batch = n_batch,
           n_parallel_chain = n_parallel_chain,
           store_traj = TRUE,
+          standardize_fixed = fit$replicates[[1]]$standardize %||% TRUE,
+          nig_param_std = fit$replicates[[1]]$control_ngme$nig_param_std %||% 0L,
           trend_std_conv_check = FALSE,
           R_hat_conv_check = FALSE,
           stepsize_control = poly_decay(
@@ -622,6 +637,9 @@ compute_ngme_sgld_samples <- function(
       "When `control_opt` is supplied, extra `...` arguments are not used." =
         length(dots) == 0
     )
+    if (!is.null(n_batch)) {
+      warn_deprecated_n_batch(control_opt$iters_per_check, explicit_interval = TRUE)
+    }
   }
 
   stopifnot(
@@ -629,14 +647,8 @@ compute_ngme_sgld_samples <- function(
       identical(control_opt$sgd_method, "sgld")
   )
 
-  if (isTRUE(control_opt$trend_std_conv_check) ||
-    isTRUE(control_opt$R_hat_conv_check)) {
-    warning(
-      "Convergence diagnostics are enabled in `control_opt`; early stopping may reduce fixed-iteration sampling consistency.",
-      call. = FALSE
-    )
-  }
-
+  control_opt$fixed_length_sampling <- TRUE
+  control_opt$polish_iterations <- 0L
   control_opt$stepsize_schedule_burnin_iter <- as.integer(round(burnin_iter))
   control_opt$store_traj <- TRUE
 
@@ -1100,7 +1112,7 @@ print.summary.ngme_batch_ci <- function(x, ...) {
   latent_names <- names(ngme_rep$models)
   parts <- lapply(latent_names, function(lat_name) {
     latent <- ngme_rep$models[[lat_name]]
-    traj <- attr(latent, "lat_traj")
+    traj <- ngme_latent_traj(latent, if (apply_transform) ngme_rep$control_ngme$nig_param_std)
     stopifnot(
       "Please run ngme() with store_traj=TRUE before using ngme_batch_ci()." =
         !is.null(traj)
@@ -1181,79 +1193,65 @@ print.summary.ngme_batch_ci <- function(x, ...) {
   mat
 }
 
-.delta_transform_batch_ci <- function(ci, transforms) {
-  stopifnot(
-    is.list(ci),
-    is.numeric(ci$estimates),
-    is.matrix(ci$covariance),
-    is.list(transforms),
-    length(transforms) == length(ci$estimates)
-  )
-
+.delta_transform_batch_ci <- function(ci, transforms, nig_blocks = integer()) {
+  stopifnot(length(transforms) == length(ci$estimates))
   param_names <- names(ci$estimates)
-  mean_raw <- as.numeric(ci$estimates)
 
-  mean_trans <- numeric(length(mean_raw))
-  deriv_trans <- numeric(length(mean_raw))
-
-  for (i in seq_along(mean_raw)) {
-    ff <- transforms[[i]]
-    if (is.null(ff)) {
-      ff <- identity
+  to_native <- function(raw) {
+    for (key in names(nig_blocks)) {
+      rows <- as.integer(key) + 0:2
+      raw[rows, ] <- ngme_nig_std_to_native(raw[rows, , drop = FALSE], nig_blocks[[key]])
     }
-    mean_trans[i] <- ff(mean_raw[i])
-    deriv_trans[i] <- .delta_derivative(ff, mean_raw[i])
+    raw
   }
 
-  jacobian <- diag(deriv_trans, nrow = length(deriv_trans), ncol = length(deriv_trans))
-  cov_trans <- jacobian %*% ci$covariance %*% jacobian
+  transform_moments <- function(mean, covariance) {
+    native <- to_native(matrix(mean, ncol = 1L))
+    model_mean <- drop(.apply_parameter_transforms(native, transforms))
+    names(model_mean) <- param_names
+    jacobian <- diag(length(mean))
+    undefined_nu <- integer()
 
-  std_error <- sqrt(pmax(diag(cov_trans), 0) / (ci$n_eff * ci$n_chains))
-  conf_int <- cbind(
-    lower = mean_trans - ci$z_value * std_error,
-    upper = mean_trans + ci$z_value * std_error
-  )
+    for (key in names(nig_blocks)) {
+      rows <- as.integer(key) + 0:2
+      mode <- nig_blocks[[key]]
+      jacobian[rows, rows] <- ngme_nig_native_jacobian(mean[rows], native[rows, 1L], mode)
+      skew <- rows[2L]
+      # At the cusp the ordinary Delta method does not define a nu interval
+      # if skewness itself has sampling variability.
+      if (mode > 1L && mean[skew] == 0 && covariance[skew, skew] > 0) {
+        undefined_nu <- c(undefined_nu, rows[3L])
+      }
+    }
+    slopes <- vapply(seq_along(mean), function(i) {
+      .delta_derivative(transforms[[i]] %||% identity, native[i, 1L])
+    }, numeric(1))
+    jacobian <- slopes * jacobian
+    cov_model <- jacobian %*% covariance %*% t(jacobian)
+    cov_model[undefined_nu, ] <- NA_real_
+    cov_model[, undefined_nu] <- NA_real_
+    dimnames(cov_model) <- list(param_names, param_names)
+    list(mean = model_mean, covariance = cov_model)
+  }
 
-  names(mean_trans) <- param_names
-  names(std_error) <- param_names
-  dimnames(cov_trans) <- list(param_names, param_names)
-  rownames(conf_int) <- param_names
-
-  ci$estimates <- mean_trans
-  ci$covariance <- cov_trans
-  ci$std_error <- std_error
-  ci$conf_int <- conf_int
+  pooled <- transform_moments(ci$estimates, ci$covariance)
+  ci$estimates <- pooled$mean
+  ci$covariance <- pooled$covariance
+  ci$std_error <- sqrt(pmax(diag(pooled$covariance), 0) / (ci$n_eff * ci$n_chains))
+  ci$conf_int <- cbind(lower = pooled$mean - ci$z_value * ci$std_error,
+                       upper = pooled$mean + ci$z_value * ci$std_error)
 
   if (!is.null(ci$chain_results)) {
     ci$chain_results <- lapply(ci$chain_results, function(cr) {
-      cr_mean <- as.numeric(cr$mean)
-      cr_mean_trans <- numeric(length(cr_mean))
-      cr_deriv <- numeric(length(cr_mean))
-      for (j in seq_along(cr_mean)) {
-        ff <- transforms[[j]]
-        if (is.null(ff)) {
-          ff <- identity
-        }
-        cr_mean_trans[j] <- ff(cr_mean[j])
-        cr_deriv[j] <- .delta_derivative(ff, cr_mean[j])
-      }
-      cr_jacobian <- diag(cr_deriv, nrow = length(cr_deriv), ncol = length(cr_deriv))
-      cr$mean <- stats::setNames(cr_mean_trans, param_names)
-      cr$covariance <- cr_jacobian %*% cr$covariance %*% cr_jacobian
-      dimnames(cr$covariance) <- list(param_names, param_names)
-      if (!is.null(cr$batch_means) && is.matrix(cr$batch_means)) {
-        for (j in seq_along(transforms)) {
-          ff <- transforms[[j]]
-          if (is.null(ff)) {
-            ff <- identity
-          }
-          cr$batch_means[, j] <- ff(as.numeric(cr$batch_means[, j]))
-        }
+      moments <- transform_moments(cr$mean, cr$covariance)
+      cr$mean <- moments$mean
+      cr$covariance <- moments$covariance
+      if (is.matrix(cr$batch_means)) {
+        cr$batch_means <- t(.apply_parameter_transforms(to_native(t(cr$batch_means)), transforms))
       }
       cr
     })
   }
-
   ci
 }
 
@@ -1268,16 +1266,16 @@ print.summary.ngme_batch_ci <- function(x, ...) {
   y_plus <- ff(x_plus)
   y_minus <- ff(x_minus)
 
-  if (is.finite(y_plus) && is.finite(y_minus)) {
+  if (all(is.finite(y_plus)) && all(is.finite(y_minus))) {
     return((y_plus - y_minus) / (2 * h))
   }
 
   # fallback to one-sided differences for domain-constrained transforms
   y0 <- ff(x)
-  if (is.finite(y_plus) && is.finite(y0)) {
+  if (all(is.finite(y_plus)) && all(is.finite(y0))) {
     return((y_plus - y0) / h)
   }
-  if (is.finite(y0) && is.finite(y_minus)) {
+  if (all(is.finite(y0)) && all(is.finite(y_minus))) {
     return((y0 - y_minus) / h)
   }
 

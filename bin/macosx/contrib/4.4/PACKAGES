@@ -1,5 +1,5 @@
 Package: ngme2
-Version: 1.0.1
+Version: 1.0.2
 Depends: R (>= 3.5.0)
 Imports: Matrix, Rcpp, methods, rlang, ggplot2, graphics, fmesher,
         stats, gridExtra, withr
@@ -9,4 +9,4 @@ Suggests: knitr, rmarkdown, INLA, RcppEigen, sf, inlabru, dplyr, plyr,
         viridis, rSPDE, tidyr, fields, lme4, plotly, usethis, devtools,
         MetricGraph (>= 1.1.2), zoo, mvtnorm, kableExtra, reshape2
 License: GPL (>= 3)
-MD5sum: 6e9935537f51965a9b0e621844161590
+MD5sum: 6fbf4e008d3f37d876bcf14ca89b4eea

@@ -1,4 +1,5 @@
 #include "latent.h"
+#include "include/nig_std.h"
 #include <cstdlib>
 #include "include/thread_io.h"
 #include "prior.h"
@@ -874,13 +875,6 @@ bool Latent::nig_std_active() const {
   return true;
 }
 
-// xi from Cabral sec 2.2. Because zeta* = zeta sqrt(eta) gives zeta^2 eta =
-// zeta*^2, xi depends on zeta* alone, and lies in [1/2, 1].
-static inline double nig_xi(double zstar) {
-  const double z2 = zstar * zstar;
-  return 1.0 + z2 - std::fabs(zstar) * std::sqrt(1.0 + z2);
-}
-
 // native (mu, log sigma, log nu) -> t
 VectorXd Latent::nig_std_from_native() const {
   const double mu_v = theta_mu(0);
@@ -895,7 +889,7 @@ VectorXd Latent::nig_std_from_native() const {
     t(2) = std::log(eta);
   } else {
     const double zstar = zeta * std::sqrt(eta);
-    const double xi = nig_xi(zstar);
+    const double xi = nig_std::xi(zstar);
     t(1) = (nig_param_mode_ == 3) ? std::asinh(zstar) : zstar;
     t(2) = std::log(eta / (xi * xi));
   }
@@ -916,7 +910,7 @@ VectorXd Latent::nig_native_from_t(const VectorXd &t) const {
     // sensitivity. Note zeta* = sinh(w) is exactly psi = tanh(w) under the
     // identity xi = 1/(1 + |psi|), psi = zeta*/sqrt(1 + zeta*^2).
     const double zstar = (nig_param_mode_ == 3) ? std::sinh(t(1)) : t(1);
-    const double xi = nig_xi(zstar);
+    const double xi = nig_std::xi(zstar);
     eta = std::exp(t(2)) * xi * xi;   // eta = eta* xi^2
     zeta = zstar / std::sqrt(eta);
   }

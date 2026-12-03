@@ -418,6 +418,34 @@ test_that("fixed-effect histories follow their names across formula reordering",
   expect_identical(ngme_sgld_samples(restarted)$.iter, rep(1:4, 2))
 })
 
+test_that("NIG traces preserve native parameters even at extreme skewness", {
+  dat <- data.frame(t = 1:12, y = sin(1:12))
+  cases <- expand.grid(mode = 2:3, mu = c(-0.7, 0.7), sigma = c(1, 1e-8))
+  for (i in seq_len(nrow(cases))) {
+    case <- cases[i, ]
+    initial <- c(mu = case$mu, sigma = case$sigma, nu = 1)
+    noise <- noise_nig(mu = case$mu, sigma = case$sigma, nu = 1)
+    ctrl <- control_opt(optimizer = adam(stepsize = 1e-15), iterations = 1,
+      burnin = 0, n_parallel_chain = 1, seed = 1, nig_param_std = case$mode)
+    fits <- list(
+      general = ngme(y ~ 0, data = dat, family = noise, control_opt = ctrl),
+      ar = ngme(y ~ 0 + f(t, name = "ar", model = ar1(), noise = noise),
+                data = dat, control_opt = ctrl)
+    )
+    for (name in names(fits)) {
+      fit <- fits[[name]]
+      block <- if (name == "general") "data" else name
+      fitted <- unlist(ngme_result(fit)[[block]][names(initial)], use.names = FALSE)
+      trace <- get_trace_trajectories(fit, name)$trajectories[names(initial)]
+      first <- vapply(trace, function(x) x[1, 1], numeric(1))
+      last <- vapply(trace, function(x) x[2, 1], numeric(1))
+      # Relative errors check sigma on its own scale, including when it is 1e-8.
+      expect_equal(unname(first / initial), rep(1, 3), tolerance = 1e-10)
+      expect_equal(unname(last / fitted), rep(1, 3), tolerance = 1e-10)
+    }
+  }
+})
+
 test_that("the analytic NIG Jacobian agrees with finite differences away from symmetry", {
   for (mode in 1:3) {
     for (skew in c(-0.3, 0.4)) {

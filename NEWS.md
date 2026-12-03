@@ -3,6 +3,7 @@
 * Show transformed latent NIG traces and SGLD draws in model coordinates.
   `get_trajectories()` now uses the same model scale, and `ngme_batch_ci()`
   uses an analytic NIG Jacobian for uncertainty, including near symmetry.
+  Latent and measurement NIG coordinate conversions retain precision at high skewness.
   Raw extraction still returns the stored latent optimizer coordinates.
   Stationary noise parameters reported by `ngme_result()` now include the
   configured lower bound for ν, as the model and its trajectories do.

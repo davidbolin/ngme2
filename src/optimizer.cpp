@@ -377,6 +377,9 @@ VectorXd Ngme_optimizer::sgd(double eps, int iterations,
     }
 
     model->set_parameter_and_update(x, compute_precond);
+    // Keep the next drift and the recorded draw at the accepted state,
+    // including a measurement nu bound reached by the Langevin innovation.
+    x = model->get_parameter();
     prev_grad = grad;
     curr_iter += 1;
   }

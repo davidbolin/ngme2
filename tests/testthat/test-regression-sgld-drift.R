@@ -128,6 +128,38 @@ test_that("numeric correlation flags preserve native NIG coordinates across vers
   }
 })
 
+test_that("the measurement nu cap applies to the optimizer, draws and chain starts", {
+  dat <- data.frame(y = sin(1:12), id = rep(1:2, each = 6))
+  run <- function(mode, strategy, start = NULL, lower = 0) {
+    # Push log(nu - lower) past the cap independently of the RNG implementation.
+    ngme(
+      y ~ 0, data = dat, replicate = ~id, start = start,
+      family = noise_nig(mu = 0.3, sigma = 1, nu = lower + 9999, nu_lower_bound = lower,
+                         prior = priors(nu = prior_normal(10, 0.1))),
+      control_opt = control_opt(
+        optimizer = sgld(1e-5, temperature = 1e-8), stepsize_control = poly_decay(),
+        nig_param_std = mode, sampling_strategy = strategy, iterations = 2,
+        iters_per_check = 1, burnin = 1, n_parallel_chain = 1, seed = 1,
+        polish_iterations = 0, warn_no_convergence = FALSE
+      ),
+      control_ngme = control_ngme(n_gibbs_samples = 1, post_burnin = 1, n_post_samples = 2)
+    )
+  }
+  for (strategy in c("all", "ws")) {
+    for (mode in 0:3) {
+      fit <- run(mode, strategy)
+      draws <- ngme_sgld_samples(fit)
+      expect_equal(draws$nu, c(9999, 10000, 10000), tolerance = 1e-12)
+      expect_equal(as.numeric(draws[3, 4:6]), unname(unlist(ngme_result(fit)$data)),
+                   tolerance = 1e-12)
+      resumed <- ngme_sgld_samples(run(mode, strategy, start = fit))
+      expect_equal(as.numeric(resumed[4, 4:6]), as.numeric(draws[3, 4:6]), tolerance = 1e-12)
+    }
+    shifted <- ngme_sgld_samples(run(3, strategy, lower = 20))
+    expect_equal(shifted$nu, c(10019, 10020, 10020), tolerance = 1e-12)
+  }
+})
+
 test_that("clipped_steps counts updates once per chain without storing trajectories", {
   run <- function(clip, limit) {
     fit <- ngme(

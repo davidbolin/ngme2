@@ -403,6 +403,7 @@ public:
   int get_n_params() const { return n_params; }
 
   VectorXd get_parameter();
+  void limit_measurement_nu(VectorXd &parameters) const;
   void set_coefficient_prior_weight(double weight) {
     coefficient_prior_weight = weight;
     for (const auto &latent : latents)

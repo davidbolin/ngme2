@@ -19,6 +19,8 @@
 using std::pow;
 
 namespace {
+const double max_log_nu_gap = std::log(1e4);
+
 // theta_sigma keeps every column of B_sigma, but the optimizer carries only the
 // unfixed components and every gradient and Hessian entry is indexed by that
 // shorter set. Anything assembled at the full width of B_sigma therefore has to
@@ -1016,6 +1018,28 @@ VectorXd BlockModel::grad_theta_merr() {
   return grad;
 }
 
+// Apply the same bound to the shared optimizer state that set_theta_merr
+// enforces on the native coefficient. Preserve native mu and sigma when the
+// change of coordinates couples them to nu.
+void BlockModel::limit_measurement_nu(VectorXd &parameters) const {
+  if (n_theta_nu == 0 || fix_flag[block_fix_theta_nu])
+    return;
+  if (int mode = merr_nig_mode()) {
+    auto triple = parameters.segment<3>(n_la_params);
+    // In all three modes, log(nu) <= log(4) - triple[2] since xi >= 1/2.
+    if (triple(2) >= std::log(4.0) - max_log_nu_gap)
+      return;
+    VectorXd native = nig_std::to_native(mode, triple);
+    if (native(2) > max_log_nu_gap) {
+      native(2) = max_log_nu_gap;
+      triple = nig_std::from_native(mode, native);
+    }
+  } else {
+    double &log_gap = parameters(n_la_params + n_theta_mu + n_theta_sigma);
+    log_gap = std::min(log_gap, max_log_nu_gap);
+  }
+}
+
 void BlockModel::set_theta_merr(const VectorXd &theta_merr_in) {
   // if (debug) std::cout << "start set theta_merr" << std::endl;
   // noise_sigma / Q_eps feed the measurement block of QQ.
@@ -1039,9 +1063,9 @@ void BlockModel::set_theta_merr(const VectorXd &theta_merr_in) {
   if (!fix_flag[block_fix_theta_nu])
     theta_nu = theta_merr.segment(n_theta_mu + n_theta_sigma, n_theta_nu);
 
-  // Cap nu at 1e4 (theta_nu is log nu).
-  if (family != "normal" && theta_nu(0) > log(1e4))
-    theta_nu(0) = log(1e4);
+  // Also cover fixed coefficients and roundoff on conversion to native.
+  if (family != "normal" && theta_nu.size() > 0 && theta_nu(0) > max_log_nu_gap)
+    theta_nu(0) = max_log_nu_gap;
 
   // update rho, and Q_eps
   if (corr_measure && !fix_flag[block_fix_rho]) {

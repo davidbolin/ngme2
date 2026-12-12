@@ -1699,7 +1699,7 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
     else
       avg_param = last_iterate.row(i).transpose();
     ngmes[i]->set_parameter_and_update(avg_param, false);
-    final_params.row(i) = avg_param.transpose();
+    final_params.row(i) = ngmes[i]->get_parameter().transpose();
 
     outputs.push_back(ngmes[i]->output());
     if (store_traj) {

@@ -345,7 +345,7 @@ ngme_batch_ci <- function(
 #'
 #' Run one additional SGD stage (warm-started from an existing `ngme` fit),
 #' then compute Xi-style batch-means confidence intervals from the newly stored
-#' trajectories.
+#' trajectories. The refit retains the fixed-effect prior from `fit`.
 #'
 #' @param fit existing fitted `ngme` object (can be obtained with any optimizer).
 #' @param iterations optimization iterations for the SGD CI stage.
@@ -481,6 +481,7 @@ compute_ngme_ci <- function(
       formula = fit_meta$formula,
       data = fit_meta$data,
       family = fit_meta$family,
+      prior_beta = refit_beta_prior(fit),
       control_opt = control_opt,
       control_ngme = control_ngme_refit,
       group = fit_meta$group,
@@ -515,7 +516,8 @@ compute_ngme_CI <- compute_ngme_ci
 #' Refit an Existing ngme Object with SGLD and Extract Samples
 #'
 #' Run one additional SGLD stage (warm-started from an existing `ngme` fit),
-#' then extract posterior-like samples from stored trajectories.
+#' then extract posterior-like samples from stored trajectories. The refit
+#' retains the fixed-effect prior from `fit`, including when standardization changes.
 #' Each chain stores its initial state followed by one state per SGLD update.
 #' Burn-in and thinning index only this sampling run. With `thinning = 1`,
 #' each chain returns `iterations + 1 - burnin_iter` states. Optimization
@@ -672,6 +674,7 @@ compute_ngme_sgld_samples <- function(
       formula = fit_meta$formula,
       data = fit_meta$data,
       family = fit_meta$family,
+      prior_beta = refit_beta_prior(fit),
       control_opt = control_opt,
       control_ngme = control_ngme_refit,
       group = fit_meta$group,

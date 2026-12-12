@@ -49,6 +49,38 @@ test_that("compute_ngme_sgld_samples refits and returns samples", {
   expect_equal(attr(samp, "thinning"), 2)
 })
 
+test_that("refits keep fixed-effect priors across changes of basis and legacy fits", {
+  dat <- data.frame(y = sin(1:12), x = 1:12, z = cos(1:12))
+  fit <- ngme(
+    y ~ x + z, data = dat, family = noise_normal(sigma = 1),
+    prior_beta = priors(beta = prior_normal(2, 1), z = prior_normal(-1, 1)),
+    control_opt = control_opt(
+      optimizer = sgd(1e-5), iterations = 2, iters_per_check = 1, burnin = 0,
+      n_parallel_chain = 1, seed = 42, standardize_fixed = TRUE,
+      polish_iterations = 0, warn_no_convergence = FALSE
+    )
+  )
+  sample_fit <- function(source, standardize) {
+    draws <- compute_ngme_sgld_samples(
+      source, iterations = 2, iters_per_check = 1, burnin = 0, seed = 42,
+      optimizer = sgld(1e-5), n_parallel_chain = 1, standardize_fixed = standardize
+    )
+    attr(draws, "refit")$replicates[[1]]$prior_beta
+  }
+  legacy <- fit
+  attr(legacy, "fit")$prior_beta <- NULL
+  for (source in list(fit, legacy)) {
+    expect_equal(sample_fit(source, TRUE), fit$replicates[[1]]$prior_beta)
+    raw <- sample_fit(source, FALSE)
+    expect_equal(vapply(raw, function(p) p$type, ""), rep("normal", 3))
+    expect_equal(lapply(raw, function(p) p$param), list(c(2, 1), c(2, 1), c(-1, 1)))
+  }
+
+  ci <- compute_ngme_ci(fit, iterations = 120, n_parallel_chain = 1, burnin = 0,
+                        seed = 42, M = 5, standardize_fixed = TRUE)
+  expect_equal(ci$refit$replicates[[1]]$prior_beta, fit$replicates[[1]]$prior_beta)
+})
+
 test_that("compute_ngme_sgld_samples disallows separate schedule_burnin_iter in dots", {
   skip_on_cran()
   withr::local_seed(42)

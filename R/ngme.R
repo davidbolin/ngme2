@@ -94,6 +94,7 @@ ngme <- function(
     formula = formula,
     data = data,
     family = family,
+    prior_beta = prior_beta,
     replicate = replicate,
     group = group,
     n_data = nrow(data)

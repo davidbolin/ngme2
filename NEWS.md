@@ -7,6 +7,8 @@
 * Choose measurement NIG coordinates using the full basis across replicates.
   `control_opt()` rejects `nig_param_std` values outside the four supported modes.
 * Resume each chain from its own parameters with `sampling_strategy = "ws"`.
+* Keep the original fixed-effect prior when refitting with
+  `compute_ngme_sgld_samples()` or `compute_ngme_ci()`.
 * Keep the optimizer, trajectory and chain starts consistent when the first
   measurement log-scale ν coefficient reaches its upper bound. For stationary
   noise the bound is `nu_lower_bound + 10000`.

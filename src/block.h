@@ -13,6 +13,7 @@ BlockModel - for ngme each replicate
 #include "latent.h"
 #include "model.h"
 #include "noise.h"
+#include "prior.h"
 #include <iostream>
 #include <memory>
 #include <random>
@@ -227,13 +228,8 @@ protected:
   bool last_grad_valid{false};
 
   // priors
-  std::vector<string> prior_beta_type;
-  std::vector<VectorXd> prior_beta_param;
-  std::vector<string> prior_beta_target;
-  string prior_mu_type, prior_sigma_type, prior_nu_type;
-  VectorXd prior_mu_param, prior_sigma_param, prior_nu_param;
-  string prior_mu_target{"coef"}, prior_sigma_target{"coef"},
-      prior_nu_target{"coef"};
+  std::vector<PriorSpec> prior_beta;
+  PriorSpec prior_mu, prior_sigma, prior_nu;
 
   // For computing RB gradient_K
   vector<vector<SparseMatrix<double>>> block_dK;

@@ -37,7 +37,7 @@ test_that("field priors still contribute at each local node", {
   expect_equal(shift / 1e-7, c(1, rep(sum(sizes), 6), 1), tolerance = 1e-7)
 })
 
-test_that("the preconditioner includes the shared prior curvature once", {
+test_that("the preconditioner includes shared fixed-effect prior curvature once", {
   dat <- data.frame(id = rep(1:2, c(4, 6)), y = rep(c(-1, 1), 5))
   for (strategy in c("all", "ws")) {
     fit <- ngme(

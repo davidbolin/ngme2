@@ -26,6 +26,7 @@
 #include "include/solver.h"
 #include "operator.h"
 #include "noise.h"
+#include "prior.h"
 #include "sample_rGIG.h"
 
 using std::exp;
@@ -152,6 +153,7 @@ protected:
     // xi = 1 + zeta*^2 - |zeta*| sqrt(1 + zeta*^2), which makes the large-
     // deviation rate (hence the kurtosis) invariant to skewness.
     int nig_param_mode_ {0};
+    bool nig_std_active() const;
     VectorXd nig_std_from_native() const;
     // t -> (theta_mu, theta_sigma, theta_nu)
     VectorXd nig_native_from_t(const VectorXd &t) const;
@@ -164,14 +166,8 @@ protected:
 
     // priors
     double coefficient_prior_weight{1.0};
-    std::vector<string> prior_K_type;
-    std::vector<VectorXd> prior_K_param;
-    std::vector<string> prior_K_target;
-    string prior_mu_type, prior_sigma_type, prior_nu_type;
-    VectorXd prior_mu_param, prior_sigma_param, prior_nu_param;
-    string prior_mu_target {"coef"};
-    string prior_sigma_target {"coef"};
-    string prior_nu_target {"coef"};
+    std::vector<PriorSpec> prior_K;
+    PriorSpec prior_mu, prior_sigma, prior_nu;
 
     int iter_solver_iter {0};
 
@@ -186,13 +182,9 @@ public:
     void set_coefficient_prior_weight(double weight) {
       coefficient_prior_weight = weight;
     }
-    bool nig_std_active() const;
-    // Empty unless the standardised coordinates are active. Block applies this
-    // once the whole native gradient (including its own RB and dZ terms) is
-    // assembled -- transforming earlier would mix coordinate systems.
-    MatrixXd get_nig_std_jacobian() const {
-      return nig_std_active() ? nig_std_jacobian() : MatrixXd();
-    }
+    // Offset within this latent's free parameters, or -1 for native noise.
+    int nig_std_offset() const { return nig_std_active() ? n_theta_K : -1; }
+    void transform_nig_gradient(VectorXd &gradient) const;
     int get_n_theta_K() const          {return n_theta_K; }
     // Operator-side Hutchinson budget. The operator initialises its own solver
     // once, so a budget changed after that is picked up through the update

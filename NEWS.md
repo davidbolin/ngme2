@@ -2,6 +2,8 @@
 
 * Count shared coefficient priors once per update across replicates, including
   when sampling one replicate by size. Field priors still apply at every node.
+  The preconditioner uses the same weighting for its existing prior curvature
+  terms for fixed effects and measurement μ.
 * Include the temperature-scaled log-Jacobian gradient in SGLD for transformed
   latent and measurement NIG parameters. Zero temperature still gives SGD.
 * Choose measurement NIG coordinates using the full basis across replicates.

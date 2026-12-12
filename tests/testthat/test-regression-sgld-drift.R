@@ -94,6 +94,40 @@ test_that("a non-unit measurement basis keeps every replicate in native coordina
   }
 })
 
+test_that("numeric correlation flags preserve native NIG coordinates across versions", {
+  dat <- data.frame(y = sin(1:12), id = rep(1:2, each = 6))
+  run <- function(flag, strategy, start = NULL) {
+    ngme(
+      y ~ 0, data = dat, replicate = ~id, start = start,
+      family = noise_nig(mu = 0.3, sigma = 1, nu = 1.5, corr_measurement = flag,
+                         index_corr = rep(1:6, each = 2)),
+      control_opt = control_opt(
+        optimizer = sgld(1e-6), stepsize_control = poly_decay(), nig_param_std = 3,
+        sampling_strategy = strategy, iterations = 2, iters_per_check = 1, burnin = 1,
+        n_parallel_chain = 2, seed = 1, start_sd = 0, polish_iterations = 0,
+        warn_no_convergence = FALSE
+      ),
+      control_ngme = control_ngme(n_gibbs_samples = 1, post_burnin = 1, n_post_samples = 2)
+    )
+  }
+  for (strategy in c("all", "ws")) {
+    old <- run(TRUE, strategy)
+    expect_equal(attr(run(1L, strategy), "chain_params"), attr(old, "chain_params"))
+
+    # Older fits stored the numeric flag and native chain states, without
+    # recording the eligibility decision made by the C++ constructor.
+    for (i in seq_along(old$replicates)) {
+      old$replicates[[i]]$control_ngme$merr_nig_eligible <- NULL
+      old$replicates[[i]]$noise$corr_measurement <- 1L
+    }
+    previous <- ngme_sgld_samples(old)
+    resumed <- ngme_sgld_samples(run(1L, strategy, old))
+    last <- as.matrix(previous[previous$.iter == 3, -(1:3)])
+    first <- as.matrix(resumed[resumed$.iter == 4, -(1:3)])
+    expect_lt(max(abs(first - last)), 1e-12)
+  }
+})
+
 test_that("clipped_steps counts updates once per chain without storing trajectories", {
   run <- function(clip, limit) {
     fit <- ngme(

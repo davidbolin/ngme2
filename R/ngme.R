@@ -739,8 +739,9 @@ ngme_has_free_nig_triple <- function(noise) {
 }
 
 ngme_measurement_nig_eligible <- function(noise) {
+  # Legacy fits can store 1L for correlation, which C++ reads as true.
   identical(noise$noise_type, "nig") && ngme_has_free_nig_triple(noise) &&
-    !isTRUE(noise$corr_measurement) && length(noise$theta_sigma) == 1L &&
+    !isTRUE(as.logical(noise$corr_measurement)) && length(noise$theta_sigma) == 1L &&
     all(vapply(list(noise$B_mu, noise$B_sigma, noise$B_nu),
                function(b) all(abs(b - 1) <= 1e-12), logical(1)))
 }

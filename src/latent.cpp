@@ -603,7 +603,7 @@ void Latent::compute_theta_K(bool need_grad, bool rao_blackwell) {
     }
 
     for (int l = 0; l < n_theta_K; l++) {
-      grad(l) +=
+      grad(l) += coefficient_prior_weight *
           PriorUtil::d_log_dens(prior_K_type[l], prior_K_param[l], theta_K(l));
     }
 
@@ -655,8 +655,8 @@ void Latent::compute_theta_mu(bool need_grad, bool rao_blackwell) {
     }
     if (prior_mu_target == "coef") {
       for (int l = 0; l < n_theta_mu; l++) {
-        grad(l) += PriorUtil::d_log_dens(prior_mu_type, prior_mu_param,
-                                         theta_mu(l));
+        grad(l) += coefficient_prior_weight *
+            PriorUtil::d_log_dens(prior_mu_type, prior_mu_param, theta_mu(l));
       }
     } else {
       grad += B_mu.transpose() * prior_score_vec(prior_mu_type, prior_mu_param, mu);
@@ -697,8 +697,8 @@ void Latent::compute_theta_sigma(bool need_grad, bool rao_blackwell) {
       j = 0;
       for (int l = 0; l < theta_sigma.size(); l++) {
         if (!fix_theta_sigma_vec[l]) {
-          grad(j++) += PriorUtil::d_log_dens(prior_sigma_type, prior_sigma_param,
-                                             theta_sigma(l));
+          grad(j++) += coefficient_prior_weight *
+              PriorUtil::d_log_dens(prior_sigma_type, prior_sigma_param, theta_sigma(l));
         }
       }
     } else {
@@ -751,7 +751,7 @@ void Latent::compute_theta_nu(bool need_grad) {
   if (n_theta_nu > 0 && !fix_flag[latent_fix_theta_nu]) {
     if (prior_nu_target == "coef") {
       for (int l = 0; l < n_theta_nu; ++l) {
-        grad_out(l) +=
+        grad_out(l) += coefficient_prior_weight *
             PriorUtil::d_log_dens(prior_nu_type, prior_nu_param, theta_nu(l));
       }
     } else {

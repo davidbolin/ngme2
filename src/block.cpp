@@ -110,8 +110,8 @@ BlockModel::BlockModel(const Rcpp::List &block_model, unsigned long seed)
       beta(Rcpp::as<VectorXd>(block_model["feff"])), n_obs(Y.size()),
       n_la_params(Rcpp::as<int>(block_model["n_la_params"])),
       n_feff(beta.size()), n_merr(Rcpp::as<int>(block_model["n_merr"])),
-      n_repl(Rcpp::as<int>(block_model["n_repl"])), Q_eps(n_obs, n_obs),
-      dQ_eps(n_obs, n_obs), n_params(n_la_params + n_feff + n_merr),
+      Q_eps(n_obs, n_obs), dQ_eps(n_obs, n_obs),
+      n_params(n_la_params + n_feff + n_merr),
 
       debug(false), A(n_obs, W_sizes), K(V_sizes, W_sizes), Q(W_sizes, W_sizes),
       QQ(W_sizes, W_sizes),
@@ -764,6 +764,26 @@ VectorXd BlockModel::get_parameter() {
   return thetas;
 }
 
+// Same layout and eligibility checks as get_parameter(). Only the
+// transformed NIG triples contribute to the change of variables.
+void BlockModel::add_log_jacobian_gradient(VectorXd &g, const VectorXd &x,
+                                           double scale) const {
+  if (nig_param_std == 0)
+    return;
+  auto add = [&](int offset) {
+    g.segment<3>(offset) +=
+        scale * nig_std::log_abs_det_gradient(nig_param_std, x.segment<3>(offset));
+  };
+  int pos = 0;
+  for (const auto &latent : latents) {
+    if (latent->nig_std_active())
+      add(pos + latent->get_n_theta_K());
+    pos += latent->get_n_params();
+  }
+  if (merr_nig_mode())
+    add(n_la_params);
+}
+
 void BlockModel::set_parameter_and_update(const VectorXd &Theta,
                                           bool with_precond) {
   if (debug)
@@ -817,7 +837,7 @@ VectorXd BlockModel::grad_beta() {
   }
 
   for (int l = 0; l < n_feff; ++l) {
-    grads(l) +=
+    grads(l) += coefficient_prior_weight *
         PriorUtil::d_log_dens(prior_beta_type[l], prior_beta_param[l], beta(l));
   }
 
@@ -839,8 +859,8 @@ VectorXd BlockModel::grad_theta_mu() {
 
   if (prior_mu_target == "coef") {
     for (int l = 0; l < n_theta_mu; l++) {
-      grad(l) += PriorUtil::d_log_dens(prior_mu_type, prior_mu_param,
-                                       theta_mu(l));
+      grad(l) += coefficient_prior_weight *
+          PriorUtil::d_log_dens(prior_mu_type, prior_mu_param, theta_mu(l));
     }
   } else {
     grad += B_mu.transpose() *
@@ -874,8 +894,8 @@ VectorXd BlockModel::grad_theta_sigma() {
     j = 0;
     for (int l = 0; l < theta_sigma.size(); l++) {
       if (!fix_theta_sigma_vec[l]) {
-        grad(j++) += PriorUtil::d_log_dens(prior_sigma_type, prior_sigma_param,
-                                           theta_sigma(l));
+        grad(j++) += coefficient_prior_weight *
+            PriorUtil::d_log_dens(prior_sigma_type, prior_sigma_param, theta_sigma(l));
       }
     }
   } else {
@@ -1024,8 +1044,8 @@ VectorXd BlockModel::grad_theta_merr() {
     VectorXd prior_grad = VectorXd::Zero(n_theta_nu);
     if (prior_nu_target == "coef") {
       for (int l = 0; l < n_theta_nu; ++l) {
-        prior_grad(l) += PriorUtil::d_log_dens(prior_nu_type, prior_nu_param,
-                                               theta_nu(l));
+        prior_grad(l) += coefficient_prior_weight *
+            PriorUtil::d_log_dens(prior_nu_type, prior_nu_param, theta_nu(l));
       }
     } else {
       VectorXd nu_lp = B_nu * theta_nu;
@@ -1780,12 +1800,12 @@ void BlockModel::compute_grad_and_hessian(bool with_precond, double eps) {
           Hm = (0.5 * (Hm + Hm.transpose())).eval();
         }
         // Prior curvature, by central difference of the prior score.
-        auto prior_curv = [](const string &type, const VectorXd &param,
-                             double v) {
+        auto prior_curv = [this](const string &type, const VectorXd &param,
+                                 double v) {
           const double h = 1e-5 * std::max(1.0, std::abs(v));
-          return (PriorUtil::d_log_dens(type, param, v + h) -
-                  PriorUtil::d_log_dens(type, param, v - h)) /
-                 (2.0 * h);
+          return coefficient_prior_weight *
+                 (PriorUtil::d_log_dens(type, param, v + h) -
+                  PriorUtil::d_log_dens(type, param, v - h)) / (2.0 * h);
         };
         if (mean_mu && prior_mu_target == "coef")
           for (int l = 0; l < p_mu; ++l)

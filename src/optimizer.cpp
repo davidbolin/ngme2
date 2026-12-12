@@ -148,6 +148,10 @@ VectorXd Ngme_optimizer::sgd(double eps, int iterations,
       // compute gradients only
       model->compute(compute_precond, numerical_eps);
       grad = model->grad();
+      // grad is the negative score. In transformed coordinates the target
+      // is pi(native(x))^(1/T) |det J(x)|, once per chain update.
+      if (method == "sgld" && sgld_temperature > 0.0)
+        model->add_log_jacobian_gradient(grad, -sgld_temperature);
     } else {
       grad = numerical_grad(x);
     }
@@ -242,11 +246,8 @@ VectorXd Ngme_optimizer::sgd(double eps, int iterations,
       preconditioner = model->precond();
       grad = preconditioner.llt().solve(grad);
       one_step = effective_stepsizes.cwiseProduct(grad);
-    } else if (method == "sgld") {
-      // SGLD drift term matches vanilla SGD; Langevin noise is added below.
-      one_step = effective_stepsizes.cwiseProduct(grad);
-    } else if (method == "sgd") {
-      // Vanilla SGD (no preconditioner)
+    } else if (method == "sgld" || method == "sgd") {
+      // Langevin noise, if enabled, is added after clipping the drift.
       one_step = effective_stepsizes.cwiseProduct(grad);
     }
 
@@ -301,11 +302,14 @@ VectorXd Ngme_optimizer::sgd(double eps, int iterations,
     //               up without bound.
     const double p_dim = (double)one_step.size();
     const double norm_cap = max_absolute_step * std::sqrt(p_dim);
+    bool clipped = false;
     if (step_clip_mode == 0) {
       for (int j = 0; j < one_step.size(); j++) {
         double sign = one_step(j) > 0 ? 1.0 : -1.0;
-        if (std::abs(one_step(j)) > max_absolute_step)
+        if (std::abs(one_step(j)) > max_absolute_step) {
+          clipped = true;
           one_step(j) = sign * max_absolute_step;
+        }
       }
     } else {
       double nrm = one_step.norm();
@@ -315,11 +319,15 @@ VectorXd Ngme_optimizer::sgd(double eps, int iterations,
           step_scale = nrm; // first step sets the reference
         lim = std::min(norm_cap, step_clip_factor * step_scale);
       }
-      if (nrm > lim && lim > 0)
+      if (nrm > lim && lim > 0) {
+        clipped = true;
         one_step *= (lim / nrm);
+      }
       if (step_clip_mode == 2)
         step_scale = 0.95 * step_scale + 0.05 * one_step.norm();
     }
+    if (clipped)
+      ++clipped_steps;
     (void)max_relative_step;
 
     // variance reduction (not enabled)

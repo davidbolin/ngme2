@@ -27,8 +27,7 @@ private:
   vector<std::shared_ptr<BlockModel>> ngme_repls;
   int n_repl, n_params;
 
-  vector<int> num_each_repl;
-  double sum_num_each_repl;
+  vector<double> repl_probabilities;
 
   int sampling_strategy, num_threads_repl;
 
@@ -55,8 +54,12 @@ public:
 
   MatrixXd precond() override;
   VectorXd grad() override;
-  // add subsampling for some ngme_repls (SGD-IS sample only 1 replicate each
-  // time, according to the weights)
+
+  // The layout is shared. Use the current chain state even if the first
+  // replicate has not been sampled since the last parameter update.
+  void add_log_jacobian_gradient(VectorXd &g, double scale) const {
+    ngme_repls.front()->add_log_jacobian_gradient(g, current_param_, scale);
+  }
 
   std::vector<std::string> get_par_names() const {
     return ngme_repls[0]->get_par_names();

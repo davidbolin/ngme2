@@ -1,5 +1,11 @@
 # ngme2 1.0.2
 
+* Count shared coefficient priors once per update across replicates, including
+  when sampling one replicate by size. Field priors still apply at every node.
+* Include the temperature-scaled log-Jacobian gradient in SGLD for transformed
+  latent and measurement NIG parameters. Zero temperature still gives SGD.
+* Report clipped updates per chain in `attr(fit, "clipped_steps")`, even
+  when trajectory storage is disabled.
 * Show transformed latent NIG traces and SGLD draws in model coordinates.
   `get_trajectories()` now uses the same model scale, and `ngme_batch_ci()`
   uses an analytic NIG Jacobian for uncertainty, including near symmetry.

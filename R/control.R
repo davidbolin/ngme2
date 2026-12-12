@@ -334,9 +334,10 @@
 #'
 #' @param verbose print estimation
 #' @param store_traj store the optimizer trajectory for diagnostics (set FALSE to reduce memory)
-#' @param sampling_strategy subsampling method of replicates of model, c("all", "ws")
-#' "all" means using all replicates in each iteration,
-#' "ws" means weighted sampling (each iteration use 1 replicate to compute the gradient, the sample probability is proption to its number of observations)
+#' @param sampling_strategy \code{"all"} sums gradients over all replicates.
+#'   \code{"ws"} samples one replicate with probability proportional to its
+#'   observation count and scales its local gradient by the inverse probability.
+#'   Both strategies include each shared coefficient prior once per update.
 #' @param stepsize_control unified stepsize configuration created by
 #'   \code{stepsize_control()}, \code{poly_decay()}, or \code{batch_decay()}.
 #'   For polynomial schedule, \code{poly_decay(..., burnin_iter = B)} keeps
@@ -348,9 +349,9 @@
 #'   unshifted \code{nu}. Measurement noise must also be uncorrelated with
 #'   constant unit bases. Other components use native coordinates. The native
 #'   variance \code{h(sigma^2 + mu^2/nu)} is shared by all three, giving a long
-#'   flat ridge; these coordinates turn that ridge into an axis. Only the
-#'   optimiser's coordinates change and the objective, the priors and the
-#'   reported estimates stay native, so fits remain comparable across settings.
+#'   flat ridge. These coordinates turn that ridge into an axis. The objective,
+#'   priors and reported estimates remain on the native scale. For positive
+#'   temperatures, \code{\link{sgld}} accounts for the change of variables.
 #'
 #'   \describe{
 #'     \item{0}{native \code{(theta_mu, log sigma, log nu)}}

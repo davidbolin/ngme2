@@ -13,7 +13,9 @@
 #'    \code{NA} value in other columns will cause problem)
 #' @param control_opt  control for optimizer. by default it is \code{control_opt()}. See \code{?control_opt} for details.
 #' @param control_ngme control for ngme model. by default it is \code{control_ngme()}. See \code{?control_ngme} for details.
-#' @param replicate factor, used for divide data into different replicates
+#' @param replicate factor or one-sided formula defining the replicate blocks.
+#'   A prior on a shared coefficient contributes once across all blocks.
+#'   A noise prior with \code{target = "field"} contributes at each local node.
 #' @param group factor, used for bivariate model, indicating which group the observation belongs to
 #' @param family likelihood type, same as measurement noise specification. It can be provided as:
 #'   \enumerate{
@@ -30,7 +32,11 @@
 #'   bound can be at most 10,000.
 #' @param debug  toggle debug mode
 #'
-#' @return random effects (for different replicate) + models(fixed effects, measuremnt noise, and latent process)
+#' @return An \code{ngme} object containing the fitted replicate models.
+#'   After estimation, \code{attr(fit, "clipped_steps")} gives the number
+#'   of clipped updates per chain in this call, including any polish phase.
+#'   An update counts once even when several components are clipped.
+#'   For SGLD, clipping applies to the drift before adding Gaussian noise.
 #' @export
 #'
 #' @examples
@@ -491,6 +497,7 @@ ngme <- function(
     } else {
       attr(ngme_model, "chain_outputs") <- NULL
     }
+    attr(ngme_model, "clipped_steps") <- attr(outputs, "clipped_steps")
     # Each chain's own final parameter vector, so a later
     # `ngme(..., start = this)` can resume the chains where they actually are
     # rather than at a re-jittered average of them.

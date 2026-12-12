@@ -63,7 +63,8 @@ protected:
 
   // n_merr = noise_nu.size + noise_sigma.size + noise_nu.size + rho.size
   // beta.size
-  int n_la_params, n_feff, n_merr, n_repl; // number of total replicates(blocks)
+  int n_la_params, n_feff, n_merr;
+  double coefficient_prior_weight{1.0};
 
   // Correlated measurement error
   bool corr_measure;
@@ -401,6 +402,13 @@ public:
   int get_n_params() const { return n_params; }
 
   VectorXd get_parameter();
+  void set_coefficient_prior_weight(double weight) {
+    coefficient_prior_weight = weight;
+    for (const auto &latent : latents)
+      latent->set_coefficient_prior_weight(weight);
+  }
+  void add_log_jacobian_gradient(VectorXd &g, const VectorXd &x,
+                                 double scale) const;
   void set_parameter_and_update(const VectorXd &, bool with_precond);
 
   // Accessors after compute

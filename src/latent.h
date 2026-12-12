@@ -152,7 +152,6 @@ protected:
     // xi = 1 + zeta*^2 - |zeta*| sqrt(1 + zeta*^2), which makes the large-
     // deviation rate (hence the kurtosis) invariant to skewness.
     int nig_param_mode_ {0};
-    bool nig_std_active() const;
     VectorXd nig_std_from_native() const;
     // t -> (theta_mu, theta_sigma, theta_nu)
     VectorXd nig_native_from_t(const VectorXd &t) const;
@@ -164,6 +163,7 @@ protected:
     MatrixXd nig_std_jacobian() const;
 
     // priors
+    double coefficient_prior_weight{1.0};
     std::vector<string> prior_K_type;
     std::vector<VectorXd> prior_K_param;
     std::vector<string> prior_K_target;
@@ -183,6 +183,10 @@ public:
     int get_W_size() const             {return W_size; }
     int get_V_size() const             {return V_size; }
     int get_n_params() const           {return n_params; }
+    void set_coefficient_prior_weight(double weight) {
+      coefficient_prior_weight = weight;
+    }
+    bool nig_std_active() const;
     // Empty unless the standardised coordinates are active. Block applies this
     // once the whole native gradient (including its own RB and dZ terms) is
     // assembled -- transforming earlier would mix coordinate systems.

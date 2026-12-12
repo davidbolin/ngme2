@@ -91,6 +91,25 @@ inline Eigen::MatrixXd jacobian(int mode, const Eigen::VectorXd &native) {
   return J;
 }
 
+// Gradient of log |det d(native)/d(t)| for t = (a, b, c).
+// Mode 1 has |det J| = exp(a) / sqrt(1 + b^2 exp(c)). Modes 2 and 3 have
+// exp(a - c/2) (1 + |tanh(w)|) dw/db, with w = asinh(b) and w = b,
+// respectively. Use the symmetric derivative at b = 0 as in jacobian().
+inline Eigen::Vector3d log_abs_det_gradient(int mode, const Eigen::Vector3d &t) {
+  if (mode == 0)
+    return Eigen::Vector3d::Zero();
+  const double b = t(1);
+  if (mode == 1) {
+    const double r = b / (std::exp(-t(2)) + b * b);
+    return Eigen::Vector3d(1.0, -r, -0.5 * b * r);
+  }
+  const double scale = mode == 2 ? std::hypot(1.0, b) : 1.0;
+  const double psi = mode == 2 ? b / scale : std::tanh(b);
+  const double dw = ((psi > 0) - (psi < 0)) * (1.0 - std::abs(psi));
+  const double db = mode == 2 ? (dw - psi) / scale : dw;
+  return Eigen::Vector3d(1.0, db, -0.5);
+}
+
 } // namespace nig_std
 
 #endif

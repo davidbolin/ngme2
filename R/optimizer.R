@@ -55,10 +55,19 @@ sgd <- function(
 #' Stochastic Gradient Langevin Dynamics (SGLD) optimization
 #'
 #' @details
-#' SGLD adds Gaussian noise to vanilla SGD updates:
+#' Before any clipping, the SGLD update is
 #' \deqn{x_{t+1} = x_t - \eta_t \nabla U(x_t) + \sqrt{2 T \eta_t}\,\xi_t, \quad \xi_t \sim \mathcal{N}(0, I)}
 #' where \eqn{T} is \code{temperature}. The implementation applies this
 #' component-wise using the current effective stepsize.
+#'
+#' For transformed NIG coordinates \eqn{x}, let \eqn{u(x)} denote the native
+#' parameters \code{(mu, log sigma, log nu)} and \eqn{J} the Jacobian of
+#' \eqn{u}. With native density \eqn{\pi} including priors, the potential is
+#' \deqn{U(x) = -\log \pi(u(x)) - T \log |\det J(x)|.}
+#' This change of variables applies once per active latent or measurement
+#' NIG triple. At zero temperature the update reduces to ordinary SGD.
+#' Clipping changes the drift and can bias sampling. Check
+#' \code{attr(fit, "clipped_steps")} for the count in each chain.
 #'
 #' @param stepsize base stepsize
 #' @param temperature non-negative Langevin temperature

@@ -36,7 +36,9 @@ ngme(
 
 \item{group}{factor, used for bivariate model, indicating which group the observation belongs to}
 
-\item{replicate}{factor, used for divide data into different replicates}
+\item{replicate}{factor or one-sided formula defining the replicate blocks.
+A prior on a shared coefficient contributes once across all blocks.
+A noise prior with \code{target = "field"} contributes at each local node.}
 
 \item{start}{fitted ngme object used for initialization. When continuing
 chains in different NIG coordinates, each chain starts at its previous
@@ -51,7 +53,11 @@ bound can be at most 10,000.}
 \item{debug}{toggle debug mode}
 }
 \value{
-random effects (for different replicate) + models(fixed effects, measuremnt noise, and latent process)
+An \code{ngme} object containing the fitted replicate models.
+  After estimation, \code{attr(fit, "clipped_steps")} gives the number
+  of clipped updates per chain in this call, including any polish phase.
+  An update counts once even when several components are clipped.
+  For SGLD, clipping applies to the drift before adding Gaussian noise.
 }
 \description{
 \code{ngme} function performs an analysis of non-gaussian additive models.

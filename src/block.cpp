@@ -84,15 +84,6 @@ std::string parse_prior_target(const Rcpp::List &prior_list,
   return target;
 }
 
-VectorXd prior_score_vec(const std::string &type, const VectorXd &param,
-                         const VectorXd &x) {
-  VectorXd out(x.size());
-  for (int i = 0; i < x.size(); ++i) {
-    out(i) = PriorUtil::d_log_dens(type, param, x(i));
-  }
-  return out;
-}
-
 void parse_prior_spec(const Rcpp::List &prior_list, std::string &type,
                       VectorXd &param, std::string &target) {
   type = Rcpp::as<std::string>(prior_list["type"]);
@@ -859,15 +850,8 @@ VectorXd BlockModel::grad_theta_mu() {
                   .dot(residual);
   }
 
-  if (prior_mu_target == "coef") {
-    for (int l = 0; l < n_theta_mu; l++) {
-      grad(l) += coefficient_prior_weight *
-          PriorUtil::d_log_dens(prior_mu_type, prior_mu_param, theta_mu(l));
-    }
-  } else {
-    grad += B_mu.transpose() *
-            prior_score_vec(prior_mu_type, prior_mu_param, noise_mu);
-  }
+  PriorUtil::add_noise_score(grad, prior_mu_type, prior_mu_param, prior_mu_target,
+                             theta_mu, B_mu, coefficient_prior_weight);
   return grad;
 }
 
@@ -892,25 +876,9 @@ VectorXd BlockModel::grad_theta_sigma() {
   if (rao_blackwell)
     grad += rb_trace_noise_sigma;
 
-  if (prior_sigma_target == "coef") {
-    j = 0;
-    for (int l = 0; l < theta_sigma.size(); l++) {
-      if (!fix_theta_sigma_vec[l]) {
-        grad(j++) += coefficient_prior_weight *
-            PriorUtil::d_log_dens(prior_sigma_type, prior_sigma_param, theta_sigma(l));
-      }
-    }
-  } else {
-    VectorXd sigma_lp = B_sigma * theta_sigma;
-    VectorXd full_prior =
-        B_sigma.transpose() * prior_score_vec(prior_sigma_type, prior_sigma_param, sigma_lp);
-    j = 0;
-    for (int l = 0; l < full_prior.size(); l++) {
-      if (!fix_theta_sigma_vec[l]) {
-        grad(j++) += full_prior(l);
-      }
-    }
-  }
+  PriorUtil::add_noise_score(grad, prior_sigma_type, prior_sigma_param,
+                             prior_sigma_target, theta_sigma, B_sigma,
+                             coefficient_prior_weight, fix_theta_sigma_vec);
 
   // Return gradient of negative log-likelihood
   return grad;
@@ -1027,18 +995,9 @@ VectorXd BlockModel::grad_theta_merr() {
         -NoiseUtil::grad_theta_nu(family, B_nu, noise_nu, noise_V, noise_prevV,
                                   VectorXd::Ones(noise_V.size()),
                                   nu_lower_bound);
-    VectorXd prior_grad = VectorXd::Zero(n_theta_nu);
-    if (prior_nu_target == "coef") {
-      for (int l = 0; l < n_theta_nu; ++l) {
-        prior_grad(l) += coefficient_prior_weight *
-            PriorUtil::d_log_dens(prior_nu_type, prior_nu_param, theta_nu(l));
-      }
-    } else {
-      VectorXd nu_lp = B_nu * theta_nu;
-      prior_grad +=
-          B_nu.transpose() * prior_score_vec(prior_nu_type, prior_nu_param, nu_lp);
-    }
-    grad.segment(n_theta_mu + n_theta_sigma, n_theta_nu) += prior_grad;
+    PriorUtil::add_noise_score(
+        grad.segment(n_theta_mu + n_theta_sigma, n_theta_nu), prior_nu_type,
+        prior_nu_param, prior_nu_target, theta_nu, B_nu, coefficient_prior_weight);
   }
 
   // grad of theta_rho

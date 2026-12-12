@@ -19,15 +19,6 @@ std::string parse_prior_target(const Rcpp::List &prior_list,
   return target;
 }
 
-VectorXd prior_score_vec(const std::string &type, const VectorXd &param,
-                         const VectorXd &x) {
-  VectorXd out(x.size());
-  for (int i = 0; i < x.size(); ++i) {
-    out(i) = PriorUtil::d_log_dens(type, param, x(i));
-  }
-  return out;
-}
-
 void parse_prior_spec(const Rcpp::List &prior_list, std::string &type,
                       VectorXd &param, std::string &target) {
   type = Rcpp::as<std::string>(prior_list["type"]);
@@ -653,14 +644,8 @@ void Latent::compute_theta_mu(bool need_grad, bool rao_blackwell) {
                       .dot(getK() * WW - mu.cwiseProduct(V - h));
       }
     }
-    if (prior_mu_target == "coef") {
-      for (int l = 0; l < n_theta_mu; l++) {
-        grad(l) += coefficient_prior_weight *
-            PriorUtil::d_log_dens(prior_mu_type, prior_mu_param, theta_mu(l));
-      }
-    } else {
-      grad += B_mu.transpose() * prior_score_vec(prior_mu_type, prior_mu_param, mu);
-    }
+    PriorUtil::add_noise_score(grad, prior_mu_type, prior_mu_param, prior_mu_target,
+                               theta_mu, B_mu, coefficient_prior_weight);
   }
 
   deriv_cache.grad_theta_mu = grad;
@@ -693,26 +678,9 @@ void Latent::compute_theta_sigma(bool need_grad, bool rao_blackwell) {
         grad(j++) = all_grad(i);
       }
     }
-    if (prior_sigma_target == "coef") {
-      j = 0;
-      for (int l = 0; l < theta_sigma.size(); l++) {
-        if (!fix_theta_sigma_vec[l]) {
-          grad(j++) += coefficient_prior_weight *
-              PriorUtil::d_log_dens(prior_sigma_type, prior_sigma_param, theta_sigma(l));
-        }
-      }
-    } else {
-      VectorXd sigma_lp = B_sigma * theta_sigma;
-      VectorXd prior_full = B_sigma.transpose() *
-                            prior_score_vec(prior_sigma_type, prior_sigma_param,
-                                            sigma_lp);
-      j = 0;
-      for (int l = 0; l < prior_full.size(); l++) {
-        if (!fix_theta_sigma_vec[l]) {
-          grad(j++) += prior_full(l);
-        }
-      }
-    }
+    PriorUtil::add_noise_score(grad, prior_sigma_type, prior_sigma_param,
+                               prior_sigma_target, theta_sigma, B_sigma,
+                               coefficient_prior_weight, fix_theta_sigma_vec);
   }
 
   deriv_cache.grad_theta_sigma = grad;
@@ -749,16 +717,8 @@ void Latent::compute_theta_nu(bool need_grad) {
 
   VectorXd grad_out = -grad;
   if (n_theta_nu > 0 && !fix_flag[latent_fix_theta_nu]) {
-    if (prior_nu_target == "coef") {
-      for (int l = 0; l < n_theta_nu; ++l) {
-        grad_out(l) += coefficient_prior_weight *
-            PriorUtil::d_log_dens(prior_nu_type, prior_nu_param, theta_nu(l));
-      }
-    } else {
-      VectorXd nu_lp = B_nu * theta_nu;
-      grad_out +=
-          B_nu.transpose() * prior_score_vec(prior_nu_type, prior_nu_param, nu_lp);
-    }
+    PriorUtil::add_noise_score(grad_out, prior_nu_type, prior_nu_param,
+                               prior_nu_target, theta_nu, B_nu, coefficient_prior_weight);
   }
 
   deriv_cache.grad_theta_nu = grad_out;

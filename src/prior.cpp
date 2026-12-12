@@ -1,5 +1,34 @@
 #include "prior.h"
 
+// Shared coefficients contribute once across replicates. Field priors act
+// on each node's linear predictor, including the fixed columns of the basis.
+void PriorUtil::add_noise_score(
+    Eigen::Ref<VectorXd> grad, const string& type, const VectorXd& params,
+    const string& target, const VectorXd& theta, const Eigen::MatrixXd& basis,
+    double coefficient_weight, const std::vector<bool>& fixed) {
+  if (grad.size() == 0 || type == "none")
+    return;
+
+  const bool field = target == "field";
+  VectorXd field_score;
+  if (field) {
+    VectorXd values = basis * theta;
+    for (int i = 0; i < values.size(); ++i)
+      values(i) = d_log_dens(type, params, values(i));
+    field_score = basis.transpose() * values;
+  }
+
+  // The optimizer packs only the free coefficients.
+  const int n = fixed.empty() ? grad.size() : fixed.size();
+  int j = 0;
+  for (int i = 0; i < n; ++i) {
+    if (!fixed.empty() && fixed[i])
+      continue;
+    grad(j++) += field ? field_score(i)
+                       : coefficient_weight * d_log_dens(type, params, theta(i));
+  }
+}
+
 // log(pi(value; params))
 double PriorUtil::log_dens(
   const string& type,

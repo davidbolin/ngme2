@@ -364,11 +364,14 @@ Its cost is a fixed amount of extra symbolic work at setup, so pass
 
 \item{robust}{use robust mode in the backend optimizer/model updates}
 
-\item{nig_param_std}{optimizer coordinates for latent and measurement NIG
-  noise, following Cabral, Bolin and Rue (2023). The transformation requires
+\item{nig_param_std}{a single integer from 0 to 3 selecting the optimizer
+  coordinates for latent and measurement NIG noise, following Cabral, Bolin
+  and Rue (2023). The transformation requires
   one free coefficient each for \code{mu}, \code{sigma} and \code{nu}, with
   unshifted \code{nu}. Measurement noise must also be uncorrelated with
-  constant unit bases. Other components use native coordinates. The native
+  constant unit bases across all replicates. If any measurement basis
+  fails this check, every replicate uses native measurement coordinates.
+  Latent components are assessed independently. The native
   variance \code{h(sigma^2 + mu^2/nu)} is shared by all three, giving a long
   flat ridge. These coordinates turn that ridge into an axis. The objective,
   priors and reported estimates remain on the native scale. For positive

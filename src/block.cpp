@@ -175,6 +175,8 @@ BlockModel::BlockModel(const Rcpp::List &block_model, unsigned long seed)
   nig_param_std = control_ngme.containsElementNamed("nig_param_std")
                       ? Rcpp::as<int>(control_ngme["nig_param_std"])
                       : 0;
+  merr_nig_eligible = control_ngme.containsElementNamed("merr_nig_eligible") &&
+                      Rcpp::as<bool>(control_ngme["merr_nig_eligible"]);
   precond_meas_sigma_ =
       control_ngme.containsElementNamed("precond_meas_sigma")
           ? Rcpp::as<int>(control_ngme["precond_meas_sigma"])
@@ -1011,22 +1013,6 @@ VectorXd BlockModel::get_theta_merr() const {
     theta_merr.head(3) = nig_std::from_native(mode, native);
   }
   return theta_merr;
-}
-
-// The standardised map mixes mu, sigma and nu, so it needs all three free,
-// scalar and stationary, nu unshifted, and uncorrelated noise.
-int BlockModel::merr_nig_mode() const {
-  if (nig_param_std == 0 || family != "nig" || corr_measure)
-    return 0;
-  if (n_theta_mu != 1 || n_theta_sigma != 1 || n_theta_nu != 1 ||
-      theta_sigma.size() != 1 || nu_lower_bound != 0.0)
-    return 0;
-  if (fix_flag[block_fix_theta_mu] || fix_flag[block_fix_theta_sigma] ||
-      fix_flag[block_fix_theta_nu])
-    return 0;
-  if (!B_mu.isOnes() || !B_sigma.isOnes() || !B_nu.isOnes())
-    return 0;
-  return nig_param_std;
 }
 
 VectorXd BlockModel::grad_theta_merr() {

@@ -4,6 +4,9 @@
   when sampling one replicate by size. Field priors still apply at every node.
 * Include the temperature-scaled log-Jacobian gradient in SGLD for transformed
   latent and measurement NIG parameters. Zero temperature still gives SGD.
+* Choose measurement NIG coordinates using the full basis across replicates.
+  `control_opt()` rejects `nig_param_std` values outside the four supported modes.
+* Resume each chain from its own parameters with `sampling_strategy = "ws"`.
 * Report clipped updates per chain in `attr(fit, "clipped_steps")`, even
   when trajectory storage is disabled.
 * Show transformed latent NIG traces and SGLD draws in model coordinates.

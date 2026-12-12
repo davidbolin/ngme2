@@ -730,13 +730,19 @@ ngme_nig_native_to_std <- function(native, mode) {
   rbind(log_sd, if (mode == 3L) w else zstar, log_eta + 2 * log1p(abs(tanh(w))))
 }
 
-# These are the eligibility checks and parameter offsets used by
-# Latent::nig_std_active() and BlockModel::merr_nig_mode() in 1.0.1 fits.
+# The latent check also matches Latent::nig_std_active() in 1.0.1 fits.
 ngme_has_free_nig_triple <- function(noise) {
   isTRUE(noise$n_theta_mu == 1L) && isTRUE(noise$n_theta_sigma == 1L) &&
     isTRUE(noise$n_theta_nu == 1L) && !any(noise$fix_theta_mu, noise$fix_theta_sigma,
                                            noise$fix_theta_nu) &&
     !isTRUE(noise$nu_lower_bound != 0)
+}
+
+ngme_measurement_nig_eligible <- function(noise) {
+  identical(noise$noise_type, "nig") && ngme_has_free_nig_triple(noise) &&
+    !isTRUE(noise$corr_measurement) && length(noise$theta_sigma) == 1L &&
+    all(vapply(list(noise$B_mu, noise$B_sigma, noise$B_nu),
+               function(b) all(abs(b - 1) <= 1e-12), logical(1)))
 }
 
 ngme_latent_nig_rows <- function(latent) {
@@ -771,12 +777,11 @@ ngme_nig_blocks <- function(block, models = block$models, measurement = TRUE) {
     if (length(rows)) blocks[as.character(offset + rows[1L])] <- as.integer(mode)
     offset <- offset + latent$n_params
   }
-  noise <- block$noise
-  if (measurement && identical(noise$noise_type, "nig") && ngme_has_free_nig_triple(noise) &&
-      !isTRUE(noise$corr_measurement) && length(noise$theta_sigma) == 1L &&
-      all(vapply(list(noise$B_mu, noise$B_sigma, noise$B_nu),
-                 function(b) all(abs(b - 1) <= 1e-12), logical(1)))) {
-    blocks[as.character(offset + 1L)] <- as.integer(mode)
+  if (measurement) {
+    # Older fits used the first block's local bases to encode chain_params.
+    eligible <- block$control_ngme$merr_nig_eligible %||%
+      ngme_measurement_nig_eligible(block$noise)
+    if (eligible) blocks[as.character(offset + 1L)] <- as.integer(mode)
   }
   blocks
 }
@@ -1600,6 +1605,9 @@ ngme_parse_formula <- function(
   }
 
   noise_new <- update_noise(noise, n = length(ngme_response))
+  # Every block shares one measurement parameter vector. A subset of a
+  # non-unit basis can be all ones, so decide before splitting the rows.
+  control_ngme$merr_nig_eligible <- ngme_measurement_nig_eligible(noise_new)
   if (noise_new$corr_measurement) {
     stopifnot(
       "Please make sure the len(index_corr) == observations" =

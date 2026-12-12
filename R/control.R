@@ -343,11 +343,14 @@
 #'   For polynomial schedule, \code{poly_decay(..., burnin_iter = B)} keeps
 #'   schedule scale at 1 for the first \code{B} iterations, then starts decay
 #'   with reset local time index.
-#' @param nig_param_std optimizer coordinates for latent and measurement NIG
-#'   noise, following Cabral, Bolin and Rue (2023). The transformation requires
+#' @param nig_param_std a single integer from 0 to 3 selecting the optimizer
+#'   coordinates for latent and measurement NIG noise, following Cabral, Bolin
+#'   and Rue (2023). The transformation requires
 #'   one free coefficient each for \code{mu}, \code{sigma} and \code{nu}, with
 #'   unshifted \code{nu}. Measurement noise must also be uncorrelated with
-#'   constant unit bases. Other components use native coordinates. The native
+#'   constant unit bases across all replicates. If any measurement basis
+#'   fails this check, every replicate uses native measurement coordinates.
+#'   Latent components are assessed independently. The native
 #'   variance \code{h(sigma^2 + mu^2/nu)} is shared by all three, giving a long
 #'   flat ridge. These coordinates turn that ridge into an axis. The objective,
 #'   priors and reported estimates remain on the native scale. For positive
@@ -488,6 +491,8 @@ control_opt <- function(
   step_clip <- match.arg(step_clip)
   precond_meas_sigma <- match.arg(precond_meas_sigma)
   stopifnot(
+    "nig_param_std must be a single integer from 0 to 3" =
+      is.numeric(nig_param_std) && length(nig_param_std) == 1L && nig_param_std %in% 0:3,
     "fisher_refresh_every must be a positive whole number" =
       length(fisher_refresh_every) == 1 && is.finite(fisher_refresh_every) &&
       fisher_refresh_every >= 1 && fisher_refresh_every == round(fisher_refresh_every)
@@ -782,7 +787,7 @@ control_opt <- function(
     threshold = threshold,
     window_size = window_size,
     robust = robust,
-    nig_param_std = nig_param_std,
+    nig_param_std = as.integer(nig_param_std),
     precond_meas_sigma = match(precond_meas_sigma, c("auto", "fisher", "complete")) - 1L,
     fisher_refresh_every = as.integer(fisher_refresh_every),
     R_hat_conv_check = R_hat_conv_check,

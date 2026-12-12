@@ -174,8 +174,9 @@ void Ngme::burn_in(int iterations) {
 }
 
 VectorXd Ngme::get_parameter() {
-  VectorXd p = ngme_repls[0]->get_parameter();
-  return p;
+  // A per-chain warm start can still be pending on the first block under ws.
+  sync_repl_if_needed(0, false);
+  return ngme_repls.front()->get_parameter();
 }
 
 void Ngme::set_parameter_and_update(const VectorXd &p, bool with_precond) {

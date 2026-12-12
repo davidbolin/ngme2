@@ -88,6 +88,7 @@ protected:
   bool trace_block_probe_{false};
   bool polish_phase_{false};
   int nig_param_std{0};
+  bool merr_nig_eligible{false};
   double reduce_power, threshold;
 
   SparseMatrix<double> A, K, Q, QQ, pmat, pmat_inv;
@@ -631,7 +632,7 @@ public:
   MatrixXd fisher_theta_sigma();
   // Mode of the standardised NIG coordinates (nig_std.h) the optimiser uses
   // for the measurement noise; 0 when they do not apply.
-  int merr_nig_mode() const;
+  int merr_nig_mode() const { return merr_nig_eligible ? nig_param_std : 0; }
   VectorXd grad_theta_merr();
   void set_theta_merr(const VectorXd &theta_merr);
 

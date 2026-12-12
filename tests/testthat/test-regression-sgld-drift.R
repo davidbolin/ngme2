@@ -30,6 +30,12 @@ nig_log_det_grad <- function(native, mode) {
   apply(diag(h, 3), 2, function(d) (log_det(theta + d) - log_det(theta - d)) / (2 * h))
 }
 
+test_that("control_opt requires a single supported NIG coordinate mode", {
+  for (mode in list(-1, 4, 1.5, NA_real_, c(1, 2), "3", NULL)) {
+    expect_error(control_opt(nig_param_std = mode), "nig_param_std")
+  }
+})
+
 test_that("SGLD adds one temperature-scaled log-Jacobian score per active NIG triple", {
   h <- 1e-6
   for (mode in 1:3) {
@@ -49,6 +55,43 @@ test_that("SGLD adds one temperature-scaled log-Jacobian score per active NIG tr
 test_that("shifted nu stays in native coordinates during SGLD", {
   opt <- sgld(1e-6)
   expect_equal(nig_step(3, opt, lower = 0.1), nig_step(0, opt, lower = 0.1))
+})
+
+test_that("a non-unit measurement basis keeps every replicate in native coordinates", {
+  basis <- matrix(rep(1:2, each = 4))
+  run <- function(mode, strategy, id, start = NULL) {
+    ngme(
+      y ~ 0, data = data.frame(y = rep(c(-1, 1), 4), id = id), replicate = ~id,
+      family = noise_nig(theta_mu = -0.3, B_mu = basis, sigma = 0.7, nu = 1.1,
+                         prior = priors(mu = prior_normal(1, 1))),
+      start = start,
+      control_opt = control_opt(
+        optimizer = sgld(1e-6), stepsize_control = poly_decay(),
+        nig_param_std = mode, sampling_strategy = strategy,
+        iterations = 2, iters_per_check = 1, burnin = 2, polish_iterations = 0,
+        n_parallel_chain = 2, seed = 321, start_sd = 0, warn_no_convergence = FALSE
+      ),
+      control_ngme = control_ngme(n_gibbs_samples = 2, post_burnin = 1, n_post_samples = 2)
+    )
+  }
+  # Only change the block labels. Compare against mode 0 for each ordering
+  # since the Gibbs draws are seeded by block position.
+  for (strategy in c("all", "ws")) {
+    for (id in list(drop(basis), rev(drop(basis)))) {
+      native <- run(0, strategy, id)
+      fit <- run(3, strategy, id)
+      expect_equal(attr(fit, "chain_params"), attr(native, "chain_params"), tolerance = 1e-12)
+      expect_equal(ngme_sgld_samples(fit), ngme_sgld_samples(native), tolerance = 1e-12)
+
+      # Both modes use the same native coordinates. Each chain should
+      # continue from its own last draw and retain its earlier history.
+      resumed <- ngme_sgld_samples(run(3, strategy, id, start = native))
+      expect_equal(resumed$.iter, rep(1:6, 2))
+      expect_equal(as.matrix(resumed[resumed$.iter == 4, -(1:3)]),
+                   as.matrix(resumed[resumed$.iter == 3, -(1:3)]),
+                   ignore_attr = TRUE, tolerance = 1e-12)
+    }
+  }
 })
 
 test_that("clipped_steps counts updates once per chain without storing trajectories", {

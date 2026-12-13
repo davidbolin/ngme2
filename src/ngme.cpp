@@ -51,6 +51,7 @@ Ngme::Ngme(const Rcpp::List &R_ngme, unsigned long seed, int sampling_strategy,
   for (int i = 0; i < p.size(); ++i) {
     p[i] += distribution(gen);
   }
+  ngme_repls[0]->restore_fixed_parameters(p);
   ngme_repls[0]->set_parameter_and_update(p, true);
   current_param_ = ngme_repls[0]->get_parameter();
   repl_dirty_.assign(n_repl, static_cast<unsigned char>(0));
@@ -181,6 +182,9 @@ VectorXd Ngme::get_parameter() {
 void Ngme::set_parameter_and_update(const VectorXd &p, bool with_precond) {
   ngme_timing::Scope _sp(ngme_timing::set_param_us());
   current_param_ = p;
+  // Project both resumed chains and noisy proposals before any replicate
+  // consumes them, including deferred updates under weighted sampling.
+  ngme_repls.front()->restore_fixed_parameters(current_param_);
   ngme_repls.front()->limit_measurement_nu(current_param_);
   if (sampling_strategy == Strategy::ws) {
     std::fill(repl_dirty_.begin(), repl_dirty_.end(),

@@ -186,6 +186,11 @@ public:
     int nig_std_offset() const { return nig_std_active() ? n_theta_K : -1; }
     void transform_nig_gradient(VectorXd &gradient) const;
     int get_n_theta_K() const          {return n_theta_K; }
+    vector<bool> fixed_K_mask() const {
+      if (fix_flag[latent_fix_theta_K])
+        return vector<bool>(n_theta_K, true);
+      return ope->get_fix_mask_K();
+    }
     // Operator-side Hutchinson budget. The operator initialises its own solver
     // once, so a budget changed after that is picked up through the update
     // options rather than at initialisation.

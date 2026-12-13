@@ -5,7 +5,6 @@
 #include "include/factor_counters.h"
 #include "include/solver.h"
 #include "include/thread_io.h"
-#include "prior.h"
 #include "sample_rGIG.h"
 #include <algorithm>
 #include <chrono>
@@ -19,6 +18,8 @@
 using std::pow;
 
 namespace {
+const double max_log_nu_gap = std::log(1e4);
+
 // theta_sigma keeps every column of B_sigma, but the optimizer carries only the
 // unfixed components and every gradient and Hessian entry is indexed by that
 // shorter set. Anything assembled at the full width of B_sigma therefore has to
@@ -72,35 +73,6 @@ bool cache_disabled() {
 }
 } // namespace ngme_counters
 
-namespace {
-std::string parse_prior_target(const Rcpp::List &prior_list,
-                               const std::string &default_target = "coef") {
-  std::string target = prior_list.containsElementNamed("target")
-                           ? Rcpp::as<std::string>(prior_list["target"])
-                           : default_target;
-  if (target != "coef" && target != "field") {
-    throw std::invalid_argument("prior target must be 'coef' or 'field'");
-  }
-  return target;
-}
-
-VectorXd prior_score_vec(const std::string &type, const VectorXd &param,
-                         const VectorXd &x) {
-  VectorXd out(x.size());
-  for (int i = 0; i < x.size(); ++i) {
-    out(i) = PriorUtil::d_log_dens(type, param, x(i));
-  }
-  return out;
-}
-
-void parse_prior_spec(const Rcpp::List &prior_list, std::string &type,
-                      VectorXd &param, std::string &target) {
-  type = Rcpp::as<std::string>(prior_list["type"]);
-  param = Rcpp::as<VectorXd>(prior_list["param"]);
-  target = parse_prior_target(prior_list);
-}
-} // namespace
-
 // -------------- Block Model class ----------------
 BlockModel::BlockModel(const Rcpp::List &block_model, unsigned long seed)
     : rng(seed), X(Rcpp::as<MatrixXd>(block_model["X"])),
@@ -110,8 +82,8 @@ BlockModel::BlockModel(const Rcpp::List &block_model, unsigned long seed)
       beta(Rcpp::as<VectorXd>(block_model["feff"])), n_obs(Y.size()),
       n_la_params(Rcpp::as<int>(block_model["n_la_params"])),
       n_feff(beta.size()), n_merr(Rcpp::as<int>(block_model["n_merr"])),
-      n_repl(Rcpp::as<int>(block_model["n_repl"])), Q_eps(n_obs, n_obs),
-      dQ_eps(n_obs, n_obs), n_params(n_la_params + n_feff + n_merr),
+      Q_eps(n_obs, n_obs), dQ_eps(n_obs, n_obs),
+      n_params(n_la_params + n_feff + n_merr),
 
       debug(false), A(n_obs, W_sizes), K(V_sizes, W_sizes), Q(W_sizes, W_sizes),
       QQ(W_sizes, W_sizes),
@@ -175,6 +147,8 @@ BlockModel::BlockModel(const Rcpp::List &block_model, unsigned long seed)
   nig_param_std = control_ngme.containsElementNamed("nig_param_std")
                       ? Rcpp::as<int>(control_ngme["nig_param_std"])
                       : 0;
+  merr_nig_eligible = control_ngme.containsElementNamed("merr_nig_eligible") &&
+                      Rcpp::as<bool>(control_ngme["merr_nig_eligible"]);
   precond_meas_sigma_ =
       control_ngme.containsElementNamed("precond_meas_sigma")
           ? Rcpp::as<int>(control_ngme["precond_meas_sigma"])
@@ -199,41 +173,10 @@ BlockModel::BlockModel(const Rcpp::List &block_model, unsigned long seed)
     fix_flag[block_fix_beta] = true;
 
   // init priors for fixed effects
-  prior_beta_type.resize(n_feff, "none");
-  prior_beta_param.resize(n_feff, VectorXd::Zero(0));
-  prior_beta_target.resize(n_feff, "coef");
-  if (block_model.containsElementNamed("prior_beta")) {
-    Rcpp::List prior_beta_list = Rcpp::as<Rcpp::List>(block_model["prior_beta"]);
-    if (n_feff > 0 && prior_beta_list.size() > 0) {
-      if (prior_beta_list.containsElementNamed("type")) {
-        std::string t;
-        VectorXd p;
-        std::string target;
-        parse_prior_spec(prior_beta_list, t, p, target);
-        for (int i = 0; i < n_feff; ++i) {
-          prior_beta_type[i] = t;
-          prior_beta_param[i] = p;
-          prior_beta_target[i] = target;
-        }
-      } else {
-        if (prior_beta_list.size() != n_feff) {
-          throw std::invalid_argument(
-              "prior_beta must have length equal to number of fixed effects");
-        }
-        for (int i = 0; i < n_feff; ++i) {
-          Rcpp::List one = Rcpp::as<Rcpp::List>(prior_beta_list[i]);
-          parse_prior_spec(one, prior_beta_type[i], prior_beta_param[i],
-                           prior_beta_target[i]);
-        }
-      }
-    }
-  }
-  for (int i = 0; i < n_feff; ++i) {
-    if (prior_beta_target[i] != "coef") {
-      throw std::invalid_argument(
-          "beta prior target='field' is not supported; use target='coef'");
-    }
-  }
+  if (block_model.containsElementNamed("prior_beta"))
+    prior_beta = PriorSpec::coefficients(block_model["prior_beta"], n_feff, "beta");
+  else
+    prior_beta.resize(n_feff);
 
   // 4. Init latent models
   Rcpp::List latents_in = block_model["models"];
@@ -395,13 +338,9 @@ BlockModel::BlockModel(const Rcpp::List &block_model, unsigned long seed)
   corr_measure = Rcpp::as<bool>(noise_in["corr_measurement"]);
 
   // init priors for noise_parameter
-  Rcpp::List prior_list = Rcpp::as<Rcpp::List>(noise_in["prior_mu"]);
-  parse_prior_spec(prior_list, prior_mu_type, prior_mu_param, prior_mu_target);
-  prior_list = Rcpp::as<Rcpp::List>(noise_in["prior_sigma"]);
-  parse_prior_spec(prior_list, prior_sigma_type, prior_sigma_param,
-                   prior_sigma_target);
-  prior_list = Rcpp::as<Rcpp::List>(noise_in["prior_nu"]);
-  parse_prior_spec(prior_list, prior_nu_type, prior_nu_param, prior_nu_target);
+  prior_mu = PriorSpec(Rcpp::as<Rcpp::List>(noise_in["prior_mu"]));
+  prior_sigma = PriorSpec(Rcpp::as<Rcpp::List>(noise_in["prior_sigma"]));
+  prior_nu = PriorSpec(Rcpp::as<Rcpp::List>(noise_in["prior_nu"]));
 
   if (family != "normal") {
     NoiseUtil::update_gig(family, noise_nu, p_vec, a_vec, b_vec);
@@ -764,6 +703,27 @@ VectorXd BlockModel::get_parameter() {
   return thetas;
 }
 
+// Same layout and eligibility checks as get_parameter(). Only the
+// transformed NIG triples contribute to the change of variables.
+void BlockModel::add_log_jacobian_gradient(VectorXd &g, const VectorXd &x,
+                                           double scale) const {
+  if (nig_param_std == 0)
+    return;
+  auto add = [&](int offset) {
+    g.segment<3>(offset) +=
+        scale * nig_std::log_abs_det_gradient(nig_param_std, x.segment<3>(offset));
+  };
+  int pos = 0;
+  for (const auto &latent : latents) {
+    const int offset = latent->nig_std_offset();
+    if (offset >= 0)
+      add(pos + offset);
+    pos += latent->get_n_params();
+  }
+  if (merr_nig_mode())
+    add(n_la_params);
+}
+
 void BlockModel::set_parameter_and_update(const VectorXd &Theta,
                                           bool with_precond) {
   if (debug)
@@ -817,8 +777,8 @@ VectorXd BlockModel::grad_beta() {
   }
 
   for (int l = 0; l < n_feff; ++l) {
-    grads(l) +=
-        PriorUtil::d_log_dens(prior_beta_type[l], prior_beta_param[l], beta(l));
+    grads(l) += coefficient_prior_weight *
+        prior_beta[l].d_log_dens(beta(l));
   }
 
   // shared_sigma removed: keep generic form only
@@ -837,15 +797,7 @@ VectorXd BlockModel::grad_theta_mu() {
                   .dot(residual);
   }
 
-  if (prior_mu_target == "coef") {
-    for (int l = 0; l < n_theta_mu; l++) {
-      grad(l) += PriorUtil::d_log_dens(prior_mu_type, prior_mu_param,
-                                       theta_mu(l));
-    }
-  } else {
-    grad += B_mu.transpose() *
-            prior_score_vec(prior_mu_type, prior_mu_param, noise_mu);
-  }
+  prior_mu.add_noise_score(grad, theta_mu, B_mu, coefficient_prior_weight);
   return grad;
 }
 
@@ -870,25 +822,8 @@ VectorXd BlockModel::grad_theta_sigma() {
   if (rao_blackwell)
     grad += rb_trace_noise_sigma;
 
-  if (prior_sigma_target == "coef") {
-    j = 0;
-    for (int l = 0; l < theta_sigma.size(); l++) {
-      if (!fix_theta_sigma_vec[l]) {
-        grad(j++) += PriorUtil::d_log_dens(prior_sigma_type, prior_sigma_param,
-                                           theta_sigma(l));
-      }
-    }
-  } else {
-    VectorXd sigma_lp = B_sigma * theta_sigma;
-    VectorXd full_prior =
-        B_sigma.transpose() * prior_score_vec(prior_sigma_type, prior_sigma_param, sigma_lp);
-    j = 0;
-    for (int l = 0; l < full_prior.size(); l++) {
-      if (!fix_theta_sigma_vec[l]) {
-        grad(j++) += full_prior(l);
-      }
-    }
-  }
+  prior_sigma.add_noise_score(grad, theta_sigma, B_sigma,
+                             coefficient_prior_weight, fix_theta_sigma_vec);
 
   // Return gradient of negative log-likelihood
   return grad;
@@ -993,22 +928,6 @@ VectorXd BlockModel::get_theta_merr() const {
   return theta_merr;
 }
 
-// The standardised map mixes mu, sigma and nu, so it needs all three free,
-// scalar and stationary, nu unshifted, and uncorrelated noise.
-int BlockModel::merr_nig_mode() const {
-  if (nig_param_std == 0 || family != "nig" || corr_measure)
-    return 0;
-  if (n_theta_mu != 1 || n_theta_sigma != 1 || n_theta_nu != 1 ||
-      theta_sigma.size() != 1 || nu_lower_bound != 0.0)
-    return 0;
-  if (fix_flag[block_fix_theta_mu] || fix_flag[block_fix_theta_sigma] ||
-      fix_flag[block_fix_theta_nu])
-    return 0;
-  if (!B_mu.isOnes() || !B_sigma.isOnes() || !B_nu.isOnes())
-    return 0;
-  return nig_param_std;
-}
-
 VectorXd BlockModel::grad_theta_merr() {
   VectorXd grad = VectorXd::Zero(n_merr);
 
@@ -1021,18 +940,9 @@ VectorXd BlockModel::grad_theta_merr() {
         -NoiseUtil::grad_theta_nu(family, B_nu, noise_nu, noise_V, noise_prevV,
                                   VectorXd::Ones(noise_V.size()),
                                   nu_lower_bound);
-    VectorXd prior_grad = VectorXd::Zero(n_theta_nu);
-    if (prior_nu_target == "coef") {
-      for (int l = 0; l < n_theta_nu; ++l) {
-        prior_grad(l) += PriorUtil::d_log_dens(prior_nu_type, prior_nu_param,
-                                               theta_nu(l));
-      }
-    } else {
-      VectorXd nu_lp = B_nu * theta_nu;
-      prior_grad +=
-          B_nu.transpose() * prior_score_vec(prior_nu_type, prior_nu_param, nu_lp);
-    }
-    grad.segment(n_theta_mu + n_theta_sigma, n_theta_nu) += prior_grad;
+    prior_nu.add_noise_score(
+        grad.segment(n_theta_mu + n_theta_sigma, n_theta_nu), theta_nu, B_nu,
+        coefficient_prior_weight);
   }
 
   // grad of theta_rho
@@ -1049,6 +959,28 @@ VectorXd BlockModel::grad_theta_merr() {
   }
 
   return grad;
+}
+
+// Apply the same bound to the shared optimizer state that set_theta_merr
+// enforces on the native coefficient. Preserve native mu and sigma when the
+// change of coordinates couples them to nu.
+void BlockModel::limit_measurement_nu(VectorXd &parameters) const {
+  if (n_theta_nu == 0 || fix_flag[block_fix_theta_nu])
+    return;
+  if (int mode = merr_nig_mode()) {
+    auto triple = parameters.segment<3>(n_la_params);
+    // In all three modes, log(nu) <= log(4) - triple[2] since xi >= 1/2.
+    if (triple(2) >= std::log(4.0) - max_log_nu_gap)
+      return;
+    VectorXd native = nig_std::to_native(mode, triple);
+    if (native(2) > max_log_nu_gap) {
+      native(2) = max_log_nu_gap;
+      triple = nig_std::from_native(mode, native);
+    }
+  } else {
+    double &log_gap = parameters(n_la_params + n_theta_mu + n_theta_sigma);
+    log_gap = std::min(log_gap, max_log_nu_gap);
+  }
 }
 
 void BlockModel::set_theta_merr(const VectorXd &theta_merr_in) {
@@ -1074,9 +1006,9 @@ void BlockModel::set_theta_merr(const VectorXd &theta_merr_in) {
   if (!fix_flag[block_fix_theta_nu])
     theta_nu = theta_merr.segment(n_theta_mu + n_theta_sigma, n_theta_nu);
 
-  // Cap nu at 1e4 (theta_nu is log nu).
-  if (family != "normal" && theta_nu(0) > log(1e4))
-    theta_nu(0) = log(1e4);
+  // Also cover fixed coefficients and roundoff on conversion to native.
+  if (family != "normal" && theta_nu.size() > 0 && theta_nu(0) > max_log_nu_gap)
+    theta_nu(0) = max_log_nu_gap;
 
   // update rho, and Q_eps
   if (corr_measure && !fix_flag[block_fix_rho]) {
@@ -1407,18 +1339,8 @@ void BlockModel::compute_grad_and_hessian(bool with_precond, double eps) {
           }
         }
       }
-      // Standardised NIG coordinates: the optimiser works in
-      // t = (log sigma_marg, zeta, log eta). Everything above is native, so the
-      // chain rule is applied here, once, on the complete native gradient --
-      // the RB and dZ terms added just above are native too and must be
-      // included. grad_t = J^T grad_native, exactly (pure change of variables).
-      {
-        MatrixXd Jstd = L->get_nig_std_jacobian();
-        if (Jstd.size() > 0) {
-          int off = L->get_n_theta_K();
-          gi.segment(off, 3) = Jstd.transpose() * gi.segment(off, 3).eval();
-        }
-      }
+      // Apply J^T once, after the native RB and dZ terms have been added.
+      L->transform_nig_gradient(gi);
       current_grad.segment(pos, theta_len) = gi;
       latent_grad.segment(pos, theta_len) += gi;
       pos += theta_len;
@@ -1779,20 +1701,17 @@ void BlockModel::compute_grad_and_hessian(bool with_precond, double eps) {
           Hm += B.transpose() * QQinvB;
           Hm = (0.5 * (Hm + Hm.transpose())).eval();
         }
-        // Prior curvature, by central difference of the prior score.
-        auto prior_curv = [](const string &type, const VectorXd &param,
-                             double v) {
+        // The mean block includes prior curvature for measurement mu and beta.
+        auto prior_curv = [this](const PriorSpec &prior, double v) {
           const double h = 1e-5 * std::max(1.0, std::abs(v));
-          return (PriorUtil::d_log_dens(type, param, v + h) -
-                  PriorUtil::d_log_dens(type, param, v - h)) /
-                 (2.0 * h);
+          return coefficient_prior_weight *
+                 (prior.d_log_dens(v + h) - prior.d_log_dens(v - h)) / (2.0 * h);
         };
-        if (mean_mu && prior_mu_target == "coef")
+        if (mean_mu && prior_mu.target == "coef")
           for (int l = 0; l < p_mu; ++l)
-            Hm(l, l) += prior_curv(prior_mu_type, prior_mu_param, theta_mu(l));
+            Hm(l, l) += prior_curv(prior_mu, theta_mu(l));
         for (int l = 0; l < p_b; ++l)
-          Hm(p_mu + l, p_mu + l) +=
-              prior_curv(prior_beta_type[l], prior_beta_param[l], beta(l));
+          Hm(p_mu + l, p_mu + l) += prior_curv(prior_beta[l], beta(l));
 
         const int mu0 = n_la_params, b0 = n_la_params + n_merr;
         if (mean_mu)

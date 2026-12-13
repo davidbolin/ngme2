@@ -108,5 +108,5 @@ An object of class `ngme_batch_ci` with extra fields:
 \description{
 Run one additional SGD stage (warm-started from an existing `ngme` fit),
 then compute Xi-style batch-means confidence intervals from the newly stored
-trajectories.
+trajectories. The refit retains the fixed-effect prior from `fit`.
 }

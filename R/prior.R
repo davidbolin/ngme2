@@ -289,7 +289,41 @@ compile_operator_priors <- function(prior, param_names) {
   lapply(per_param, as_internal_prior)
 }
 
+refit_beta_prior <- function(fit) {
+  meta <- attr(fit, "fit")
+  if ("prior_beta" %in% names(meta)) {
+    return(meta$prior_beta)
+  }
+
+  # Legacy fits only stored compiled priors. Undo the SVD mapping once so
+  # the refit can choose its own basis, including an unstandardized design.
+  block <- fit$replicates[[1]]
+  prior <- block$prior_beta
+  if (!length(prior)) return(NULL)
+  if (isTRUE(block$standardize)) {
+    svd <- block$svd
+    idx <- svd$idx %||% seq_along(svd$d)
+    means <- vapply(prior[idx], function(p) p$param[[1]], numeric(1))
+    raw_means <- drop(svd$v %*% (means / svd$d))
+    for (i in seq_along(idx)) {
+      j <- idx[[i]]
+      precision <- prior[[j]]$param[[2]] * svd$d[[i]]^2
+      prior[[j]]$param <- c(raw_means[[i]], precision)
+    }
+  }
+  structure(
+    list(priors = prior, columns = colnames(block$X)),
+    class = "ngme_compiled_beta_priors"
+  )
+}
+
 compile_beta_priors <- function(prior, param_names) {
+  if (inherits(prior, "ngme_compiled_beta_priors")) {
+    if (!identical(prior$columns, param_names)) {
+      stop("Cannot reuse fixed-effect priors after a change of design columns.")
+    }
+    return(prior$priors)
+  }
   if (is.null(param_names) || length(param_names) == 0) {
     return(list())
   }

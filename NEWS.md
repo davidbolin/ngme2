@@ -1,3 +1,22 @@
+# ngme2 1.0.3
+
+* Count shared coefficient priors once per update across replicates, including
+  when sampling one replicate by size. Field priors still apply at every node.
+  The preconditioner uses the same weighting for its existing prior curvature
+  terms for fixed effects and measurement μ.
+* Include the temperature-scaled log-Jacobian gradient in SGLD for transformed
+  latent and measurement NIG parameters. Zero temperature still gives SGD.
+* Choose measurement NIG coordinates using the full basis across replicates.
+  `control_opt()` rejects `nig_param_std` values outside the four supported modes.
+* Resume each chain from its own parameters with `sampling_strategy = "ws"`.
+* Keep the original fixed-effect prior when refitting with
+  `compute_ngme_sgld_samples()` or `compute_ngme_ci()`.
+* Keep the optimizer, trajectory and chain starts consistent when the first
+  measurement log-scale ν coefficient reaches its upper bound. For stationary
+  noise the bound is `nu_lower_bound + 10000`.
+* Report clipped updates per chain in `attr(fit, "clipped_steps")`, even
+  when trajectory storage is disabled.
+
 # ngme2 1.0.2
 
 * Show transformed latent NIG traces and SGLD draws in model coordinates.

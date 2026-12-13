@@ -33,9 +33,9 @@ model name, or `"general"` for measurement-noise/fixed-effect block.}
 \item{apply_transform}{logical; if `TRUE`, inference is first computed in the
 stored trajectory coordinates and then mapped to model scale with the
 Delta method. For standardized latent NIG parameters this uses the
-joint Jacobian for μ, σ and ν. In modes 2 and 3, ν has a cusp at zero
+joint Jacobian for \eqn{\mu}{mu}, \eqn{\sigma}{sigma} and \eqn{\nu}{nu}. In modes 2 and 3, \eqn{\nu}{nu} has a cusp at zero
 skewness. If the mean skewness coordinate is exactly zero and its
-estimated variance is positive, the ν estimate is reported with
+estimated variance is positive, the \eqn{\nu}{nu} estimate is reported with
 an undefined (NA) Delta-method standard error and confidence interval.}
 
 \item{drop_burnin}{logical; if `TRUE`, discard batch 0.}

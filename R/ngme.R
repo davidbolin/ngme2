@@ -13,7 +13,9 @@
 #'    \code{NA} value in other columns will cause problem)
 #' @param control_opt  control for optimizer. by default it is \code{control_opt()}. See \code{?control_opt} for details.
 #' @param control_ngme control for ngme model. by default it is \code{control_ngme()}. See \code{?control_ngme} for details.
-#' @param replicate factor, used for divide data into different replicates
+#' @param replicate factor or one-sided formula defining the replicate blocks.
+#'   A prior on a shared coefficient contributes once across all blocks.
+#'   A noise prior with \code{target = "field"} contributes at each local node.
 #' @param group factor, used for bivariate model, indicating which group the observation belongs to
 #' @param family likelihood type, same as measurement noise specification. It can be provided as:
 #'   \enumerate{
@@ -25,12 +27,16 @@
 #' @param start fitted ngme object used for initialization. When continuing
 #'   chains in different NIG coordinates, each chain starts at its previous
 #'   model-scale parameters and records a fresh trajectory. Changing
-#'   `nu_lower_bound` requires an intercept-only ν basis. Each selected chain must
+#'   `nu_lower_bound` requires an intercept-only \eqn{\nu}{nu} basis. Each selected chain must
 #'   start above the new bound. For measurement noise, the gap above that
 #'   bound can be at most 10,000.
 #' @param debug  toggle debug mode
 #'
-#' @return random effects (for different replicate) + models(fixed effects, measuremnt noise, and latent process)
+#' @return An \code{ngme} object containing the fitted replicate models.
+#'   After estimation, \code{attr(fit, "clipped_steps")} gives the number
+#'   of clipped updates per chain in this call, including any polish phase.
+#'   An update counts once even when several components are clipped.
+#'   For SGLD, clipping applies to the drift before adding Gaussian noise.
 #' @export
 #'
 #' @examples
@@ -88,6 +94,7 @@ ngme <- function(
     formula = formula,
     data = data,
     family = family,
+    prior_beta = prior_beta,
     replicate = replicate,
     group = group,
     n_data = nrow(data)
@@ -491,6 +498,7 @@ ngme <- function(
     } else {
       attr(ngme_model, "chain_outputs") <- NULL
     }
+    attr(ngme_model, "clipped_steps") <- attr(outputs, "clipped_steps")
     # Each chain's own final parameter vector, so a later
     # `ngme(..., start = this)` can resume the chains where they actually are
     # rather than at a re-jittered average of them.
@@ -723,13 +731,20 @@ ngme_nig_native_to_std <- function(native, mode) {
   rbind(log_sd, if (mode == 3L) w else zstar, log_eta + 2 * log1p(abs(tanh(w))))
 }
 
-# These are the eligibility checks and parameter offsets used by
-# Latent::nig_std_active() and BlockModel::merr_nig_mode() in 1.0.1 fits.
+# The latent check also matches Latent::nig_std_active() in 1.0.1 fits.
 ngme_has_free_nig_triple <- function(noise) {
   isTRUE(noise$n_theta_mu == 1L) && isTRUE(noise$n_theta_sigma == 1L) &&
     isTRUE(noise$n_theta_nu == 1L) && !any(noise$fix_theta_mu, noise$fix_theta_sigma,
                                            noise$fix_theta_nu) &&
     !isTRUE(noise$nu_lower_bound != 0)
+}
+
+ngme_measurement_nig_eligible <- function(noise) {
+  # Legacy fits can store 1L for correlation, which C++ reads as true.
+  identical(noise$noise_type, "nig") && ngme_has_free_nig_triple(noise) &&
+    !isTRUE(as.logical(noise$corr_measurement)) && length(noise$theta_sigma) == 1L &&
+    all(vapply(list(noise$B_mu, noise$B_sigma, noise$B_nu),
+               function(b) all(abs(b - 1) <= 1e-12), logical(1)))
 }
 
 ngme_latent_nig_rows <- function(latent) {
@@ -764,12 +779,11 @@ ngme_nig_blocks <- function(block, models = block$models, measurement = TRUE) {
     if (length(rows)) blocks[as.character(offset + rows[1L])] <- as.integer(mode)
     offset <- offset + latent$n_params
   }
-  noise <- block$noise
-  if (measurement && identical(noise$noise_type, "nig") && ngme_has_free_nig_triple(noise) &&
-      !isTRUE(noise$corr_measurement) && length(noise$theta_sigma) == 1L &&
-      all(vapply(list(noise$B_mu, noise$B_sigma, noise$B_nu),
-                 function(b) all(abs(b - 1) <= 1e-12), logical(1)))) {
-    blocks[as.character(offset + 1L)] <- as.integer(mode)
+  if (measurement) {
+    # Older fits used the first block's local bases to encode chain_params.
+    eligible <- block$control_ngme$merr_nig_eligible %||%
+      ngme_measurement_nig_eligible(block$noise)
+    if (eligible) blocks[as.character(offset + 1L)] <- as.integer(mode)
   }
   blocks
 }
@@ -1593,6 +1607,9 @@ ngme_parse_formula <- function(
   }
 
   noise_new <- update_noise(noise, n = length(ngme_response))
+  # Every block shares one measurement parameter vector. A subset of a
+  # non-unit basis can be all ones, so decide before splitting the rows.
+  control_ngme$merr_nig_eligible <- ngme_measurement_nig_eligible(noise_new)
   if (noise_new$corr_measurement) {
     stopifnot(
       "Please make sure the len(index_corr) == observations" =

@@ -83,7 +83,8 @@ with extra attributes `refit`, `refit_control_opt`, and `refit_source`.
 }
 \description{
 Run one additional SGLD stage (warm-started from an existing `ngme` fit),
-then extract posterior-like samples from stored trajectories.
+then extract posterior-like samples from stored trajectories. The refit
+retains the fixed-effect prior from `fit`, including when standardization changes.
 Each chain stores its initial state followed by one state per SGLD update.
 Burn-in and thinning index only this sampling run. With `thinning = 1`,
 each chain returns `iterations + 1 - burnin_iter` states. Optimization

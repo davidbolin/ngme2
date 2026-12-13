@@ -325,9 +325,10 @@ and the operator keeps the budget it was built with. Off by default.}
 spacetime model with structured probes rather than a dense inverse of each
 spatial block. Default \code{FALSE}.}
 
-\item{sampling_strategy}{subsampling method of replicates of model, c("all", "ws")
-"all" means using all replicates in each iteration,
-"ws" means weighted sampling (each iteration use 1 replicate to compute the gradient, the sample probability is proption to its number of observations)}
+\item{sampling_strategy}{\code{"all"} sums gradients over all replicates.
+\code{"ws"} samples one replicate with probability proportional to its
+observation count and scales its local gradient by the inverse probability.
+Both strategies include each shared coefficient prior once per update.}
 
 \item{solver_backend}{backend in ("eigen", "cholmod", "accelerate", "pardiso").
 Defaults to "accelerate" on macOS and "cholmod" elsewhere.
@@ -363,15 +364,18 @@ Its cost is a fixed amount of extra symbolic work at setup, so pass
 
 \item{robust}{use robust mode in the backend optimizer/model updates}
 
-\item{nig_param_std}{optimizer coordinates for latent and measurement NIG
-  noise, following Cabral, Bolin and Rue (2023). The transformation requires
+\item{nig_param_std}{a single integer from 0 to 3 selecting the optimizer
+  coordinates for latent and measurement NIG noise, following Cabral, Bolin
+  and Rue (2023). The transformation requires
   one free coefficient each for \code{mu}, \code{sigma} and \code{nu}, with
   unshifted \code{nu}. Measurement noise must also be uncorrelated with
-  constant unit bases. Other components use native coordinates. The native
+  constant unit bases across all replicates. If any measurement basis
+  fails this check, every replicate uses native measurement coordinates.
+  Latent components are assessed independently. The native
   variance \code{h(sigma^2 + mu^2/nu)} is shared by all three, giving a long
-  flat ridge; these coordinates turn that ridge into an axis. Only the
-  optimiser's coordinates change and the objective, the priors and the
-  reported estimates stay native, so fits remain comparable across settings.
+  flat ridge. These coordinates turn that ridge into an axis. The objective,
+  priors and reported estimates remain on the native scale. For positive
+  temperatures, \code{\link{sgld}} accounts for the change of variables.
 
   \describe{
     \item{0}{native \code{(theta_mu, log sigma, log nu)}}

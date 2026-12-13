@@ -13,6 +13,7 @@ BlockModel - for ngme each replicate
 #include "latent.h"
 #include "model.h"
 #include "noise.h"
+#include "prior.h"
 #include <iostream>
 #include <memory>
 #include <random>
@@ -63,7 +64,8 @@ protected:
 
   // n_merr = noise_nu.size + noise_sigma.size + noise_nu.size + rho.size
   // beta.size
-  int n_la_params, n_feff, n_merr, n_repl; // number of total replicates(blocks)
+  int n_la_params, n_feff, n_merr;
+  double coefficient_prior_weight{1.0};
 
   // Correlated measurement error
   bool corr_measure;
@@ -87,6 +89,7 @@ protected:
   bool trace_block_probe_{false};
   bool polish_phase_{false};
   int nig_param_std{0};
+  bool merr_nig_eligible{false};
   double reduce_power, threshold;
 
   SparseMatrix<double> A, K, Q, QQ, pmat, pmat_inv;
@@ -225,13 +228,8 @@ protected:
   bool last_grad_valid{false};
 
   // priors
-  std::vector<string> prior_beta_type;
-  std::vector<VectorXd> prior_beta_param;
-  std::vector<string> prior_beta_target;
-  string prior_mu_type, prior_sigma_type, prior_nu_type;
-  VectorXd prior_mu_param, prior_sigma_param, prior_nu_param;
-  string prior_mu_target{"coef"}, prior_sigma_target{"coef"},
-      prior_nu_target{"coef"};
+  std::vector<PriorSpec> prior_beta;
+  PriorSpec prior_mu, prior_sigma, prior_nu;
 
   // For computing RB gradient_K
   vector<vector<SparseMatrix<double>>> block_dK;
@@ -401,6 +399,14 @@ public:
   int get_n_params() const { return n_params; }
 
   VectorXd get_parameter();
+  void limit_measurement_nu(VectorXd &parameters) const;
+  void set_coefficient_prior_weight(double weight) {
+    coefficient_prior_weight = weight;
+    for (const auto &latent : latents)
+      latent->set_coefficient_prior_weight(weight);
+  }
+  void add_log_jacobian_gradient(VectorXd &g, const VectorXd &x,
+                                 double scale) const;
   void set_parameter_and_update(const VectorXd &, bool with_precond);
 
   // Accessors after compute
@@ -623,7 +629,7 @@ public:
   MatrixXd fisher_theta_sigma();
   // Mode of the standardised NIG coordinates (nig_std.h) the optimiser uses
   // for the measurement noise; 0 when they do not apply.
-  int merr_nig_mode() const;
+  int merr_nig_mode() const { return merr_nig_eligible ? nig_param_std : 0; }
   VectorXd grad_theta_merr();
   void set_theta_merr(const VectorXd &theta_merr);
 

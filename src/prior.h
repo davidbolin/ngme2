@@ -2,10 +2,8 @@
 #define NGME_PRIOR_H
 
 #include <Eigen/Dense>
-#include <random>
 #include <string>
-#include <cmath>
-#include "sample_rGIG.h"
+#include <vector>
 
 #define COMPLEX R_COMPLEX
 #include <Rcpp.h>
@@ -14,19 +12,21 @@
 using Eigen::VectorXd;
 using std::string;
 
-class PriorUtil {
-public:
-  static double log_dens(
-    const string& type,
-    const VectorXd& params,
-    double value
-  );
+struct PriorSpec {
+  string type{"none"};
+  VectorXd params;
+  string target{"coef"};
 
-  static double d_log_dens(
-    const string& type,
-    const VectorXd& params,
-    double value
-  );
+  PriorSpec() = default;
+  explicit PriorSpec(const Rcpp::List &spec);
+  static std::vector<PriorSpec> coefficients(const Rcpp::List &specs, int n,
+                                              const string &name);
+
+  double log_dens(double value) const;
+  double d_log_dens(double value) const;
+  void add_noise_score(Eigen::Ref<VectorXd> grad, const VectorXd &theta,
+                       const Eigen::MatrixXd &basis, double coefficient_weight,
+                       const std::vector<bool> &fixed = {}) const;
 };
 
 #endif

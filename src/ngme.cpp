@@ -28,18 +28,23 @@ Ngme::Ngme(const Rcpp::List &R_ngme, unsigned long seed, int sampling_strategy,
   Rcpp::List list_replicates = Rcpp::as<Rcpp::List>(R_ngme["replicates"]);
   n_repl = list_replicates.size();
 
-  // build for each replicates
+  vector<int> num_each_repl;
   for (int i = 0; i < n_repl; i++) {
     Rcpp::List ngme_repl = Rcpp::as<Rcpp::List>(list_replicates[i]);
     ngme_repls.push_back(std::make_shared<BlockModel>(ngme_repl, seed + i));
     num_each_repl.push_back(ngme_repls[i]->get_n_obs());
   }
-  sum_num_each_repl =
-      std::accumulate(num_each_repl.begin(), num_each_repl.end(), 0.0);
-
-  // Init the random number generator
   weighted_sampler = std::discrete_distribution<int>(num_each_repl.begin(),
                                                      num_each_repl.end());
+  repl_probabilities = weighted_sampler.probabilities();
+  // Sum one shared coefficient prior over all blocks. Under weighted
+  // sampling, the block's 1/p_i expansion cancels its p_i share exactly.
+  // Field priors stay local to the nodes of the selected block.
+  for (int i = 0; i < n_repl; ++i) {
+    const double share =
+        sampling_strategy == Strategy::ws ? repl_probabilities[i] : 1.0 / n_repl;
+    ngme_repls[i]->set_coefficient_prior_weight(share);
+  }
 
   VectorXd p = ngme_repls[0]->get_parameter();
   std::normal_distribution<double> distribution(0.0, start_sd);
@@ -47,7 +52,7 @@ Ngme::Ngme(const Rcpp::List &R_ngme, unsigned long seed, int sampling_strategy,
     p[i] += distribution(gen);
   }
   ngme_repls[0]->set_parameter_and_update(p, true);
-  current_param_ = p;
+  current_param_ = ngme_repls[0]->get_parameter();
   repl_dirty_.assign(n_repl, static_cast<unsigned char>(0));
   repl_precond_ready_.assign(n_repl, static_cast<unsigned char>(0));
   if (sampling_strategy == Strategy::ws && n_repl > 0) {
@@ -109,9 +114,7 @@ void Ngme::compute(bool with_precond, double eps) {
     // "all" branch does. Without the 1/p_idx importance weight the two
     // strategies differ in scale by roughly n_repl, which silently rescales the
     // effective step size when the strategy is switched.
-    double w = 1.0;
-    if (num_each_repl[idx] > 0 && sum_num_each_repl > 0)
-      w = sum_num_each_repl / num_each_repl[idx];
+    const double w = 1.0 / repl_probabilities[idx];
     last_grad_ = w * ngme_repls[idx]->get_gradient();
     if (with_precond)
       last_precond_ = w * ngme_repls[idx]->get_preconditioner();
@@ -171,13 +174,14 @@ void Ngme::burn_in(int iterations) {
 }
 
 VectorXd Ngme::get_parameter() {
-  VectorXd p = ngme_repls[0]->get_parameter();
-  return p;
+  // Under ws the first block can still be waiting for the current chain state.
+  return current_param_;
 }
 
 void Ngme::set_parameter_and_update(const VectorXd &p, bool with_precond) {
   ngme_timing::Scope _sp(ngme_timing::set_param_us());
   current_param_ = p;
+  ngme_repls.front()->limit_measurement_nu(current_param_);
   if (sampling_strategy == Strategy::ws) {
     std::fill(repl_dirty_.begin(), repl_dirty_.end(),
               static_cast<unsigned char>(1));
@@ -195,7 +199,7 @@ void Ngme::set_parameter_and_update(const VectorXd &p, bool with_precond) {
         continue;
       }
       try {
-        ngme_repls[i]->set_parameter_and_update(p, with_precond);
+        ngme_repls[i]->set_parameter_and_update(current_param_, with_precond);
         repl_dirty_[i] = static_cast<unsigned char>(0);
         repl_precond_ready_[i] =
             static_cast<unsigned char>(with_precond ? 1 : 0);

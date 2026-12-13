@@ -26,6 +26,7 @@
 #include "include/solver.h"
 #include "operator.h"
 #include "noise.h"
+#include "prior.h"
 #include "sample_rGIG.h"
 
 using std::exp;
@@ -164,14 +165,9 @@ protected:
     MatrixXd nig_std_jacobian() const;
 
     // priors
-    std::vector<string> prior_K_type;
-    std::vector<VectorXd> prior_K_param;
-    std::vector<string> prior_K_target;
-    string prior_mu_type, prior_sigma_type, prior_nu_type;
-    VectorXd prior_mu_param, prior_sigma_param, prior_nu_param;
-    string prior_mu_target {"coef"};
-    string prior_sigma_target {"coef"};
-    string prior_nu_target {"coef"};
+    double coefficient_prior_weight{1.0};
+    std::vector<PriorSpec> prior_K;
+    PriorSpec prior_mu, prior_sigma, prior_nu;
 
     int iter_solver_iter {0};
 
@@ -183,12 +179,12 @@ public:
     int get_W_size() const             {return W_size; }
     int get_V_size() const             {return V_size; }
     int get_n_params() const           {return n_params; }
-    // Empty unless the standardised coordinates are active. Block applies this
-    // once the whole native gradient (including its own RB and dZ terms) is
-    // assembled -- transforming earlier would mix coordinate systems.
-    MatrixXd get_nig_std_jacobian() const {
-      return nig_std_active() ? nig_std_jacobian() : MatrixXd();
+    void set_coefficient_prior_weight(double weight) {
+      coefficient_prior_weight = weight;
     }
+    // Offset within this latent's free parameters, or -1 for native noise.
+    int nig_std_offset() const { return nig_std_active() ? n_theta_K : -1; }
+    void transform_nig_gradient(VectorXd &gradient) const;
     int get_n_theta_K() const          {return n_theta_K; }
     // Operator-side Hutchinson budget. The operator initialises its own solver
     // once, so a budget changed after that is picked up through the update

@@ -162,6 +162,7 @@ ngme_noise <- function(
   }
 
   # init rho
+  corr_measurement <- as.logical(corr_measurement)
   if (corr_measurement && length(rho) == 0) {
     rho <- 0
   }

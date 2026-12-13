@@ -1699,7 +1699,7 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
     else
       avg_param = last_iterate.row(i).transpose();
     ngmes[i]->set_parameter_and_update(avg_param, false);
-    final_params.row(i) = avg_param.transpose();
+    final_params.row(i) = ngmes[i]->get_parameter().transpose();
 
     outputs.push_back(ngmes[i]->output());
     if (store_traj) {
@@ -1817,6 +1817,10 @@ Rcpp::List estimate_cpp(const Rcpp::List &R_ngme,
         "se_stat", "R_hat", "t_stat", "drift_per100", "info_kk");
     outputs.attr("conv_diag") = cd;
   }
+  Rcpp::IntegerVector clipped(n_chains);
+  for (int i = 0; i < n_chains; ++i)
+    clipped[i] = opt_vec[i].get_clipped_steps();
+  outputs.attr("clipped_steps") = clipped;
   outputs.attr("chain_params") = Rcpp::wrap(final_params);
   outputs.attr("par_names") = Rcpp::wrap(par_names);
   return outputs;

@@ -29,6 +29,7 @@ private:
   double schedule_min_scale{0.0}; // floor under the decay schedule
   int step_clip_mode{2};        // 0 = per-component, 1 = norm, 2 = adaptive
   double step_clip_factor{5.0}; // adaptive: multiple of the recent step length
+  int clipped_steps{0};
   double step_scale{0.0};       // adaptive: running typical step length
 
   // store the preconditioner
@@ -103,6 +104,7 @@ public:
       trajs.clear();
   }
   bool stores_traj() const { return record_traj; }
+  int get_clipped_steps() const { return clipped_steps; }
   std::vector<VectorXd> get_trajs() const { return trajs; }
 
   void record_current_state() {

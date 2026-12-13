@@ -2,39 +2,9 @@
 #include "include/nig_std.h"
 #include <cstdlib>
 #include "include/thread_io.h"
-#include "prior.h"
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
-
-namespace {
-std::string parse_prior_target(const Rcpp::List &prior_list,
-                               const std::string &default_target = "coef") {
-  std::string target = prior_list.containsElementNamed("target")
-                           ? Rcpp::as<std::string>(prior_list["target"])
-                           : default_target;
-  if (target != "coef" && target != "field") {
-    throw std::invalid_argument("prior target must be 'coef' or 'field'");
-  }
-  return target;
-}
-
-VectorXd prior_score_vec(const std::string &type, const VectorXd &param,
-                         const VectorXd &x) {
-  VectorXd out(x.size());
-  for (int i = 0; i < x.size(); ++i) {
-    out(i) = PriorUtil::d_log_dens(type, param, x(i));
-  }
-  return out;
-}
-
-void parse_prior_spec(const Rcpp::List &prior_list, std::string &type,
-                      VectorXd &param, std::string &target) {
-  type = Rcpp::as<std::string>(prior_list["type"]);
-  param = Rcpp::as<VectorXd>(prior_list["param"]);
-  target = parse_prior_target(prior_list);
-}
-} // namespace
 
 // get theta[unfixed]
 VectorXd get_parameter_unfixed(const VectorXd &theta,
@@ -130,48 +100,11 @@ Latent::Latent(const Rcpp::List &model_list, unsigned long seed)
   single_V = Rcpp::as<bool>(noise_in["single_V"]);
 
   // init priors for parameter of K and noise
-  Rcpp::List prior_k_list = Rcpp::as<Rcpp::List>(model_list["prior_theta_K"]);
-  prior_K_type.resize(n_theta_K, "none");
-  prior_K_param.resize(n_theta_K, VectorXd::Zero(0));
-  prior_K_target.resize(n_theta_K, "coef");
-  if (n_theta_K > 0 && prior_k_list.size() > 0) {
-    if (prior_k_list.containsElementNamed("type")) {
-      std::string t;
-      VectorXd p;
-      std::string target;
-      parse_prior_spec(prior_k_list, t, p, target);
-      for (int i = 0; i < n_theta_K; ++i) {
-        prior_K_type[i] = t;
-        prior_K_param[i] = p;
-        prior_K_target[i] = target;
-      }
-    } else {
-      if (prior_k_list.size() != n_theta_K) {
-        throw std::invalid_argument(
-            "prior_theta_K must have length equal to n_theta_K");
-      }
-      for (int i = 0; i < n_theta_K; ++i) {
-        Rcpp::List one = Rcpp::as<Rcpp::List>(prior_k_list[i]);
-        parse_prior_spec(one, prior_K_type[i], prior_K_param[i],
-                         prior_K_target[i]);
-      }
-    }
-  }
-
-  for (int i = 0; i < n_theta_K; ++i) {
-    if (prior_K_target[i] != "coef") {
-      throw std::invalid_argument(
-          "theta_K prior target='field' is not supported; use target='coef'");
-    }
-  }
-
-  Rcpp::List prior_list = Rcpp::as<Rcpp::List>(noise_in["prior_mu"]);
-  parse_prior_spec(prior_list, prior_mu_type, prior_mu_param, prior_mu_target);
-  prior_list = Rcpp::as<Rcpp::List>(noise_in["prior_sigma"]);
-  parse_prior_spec(prior_list, prior_sigma_type, prior_sigma_param,
-                   prior_sigma_target);
-  prior_list = Rcpp::as<Rcpp::List>(noise_in["prior_nu"]);
-  parse_prior_spec(prior_list, prior_nu_type, prior_nu_param, prior_nu_target);
+  prior_K = PriorSpec::coefficients(model_list["prior_theta_K"], n_theta_K,
+                                    "theta_K");
+  prior_mu = PriorSpec(Rcpp::as<Rcpp::List>(noise_in["prior_mu"]));
+  prior_sigma = PriorSpec(Rcpp::as<Rcpp::List>(noise_in["prior_sigma"]));
+  prior_nu = PriorSpec(Rcpp::as<Rcpp::List>(noise_in["prior_nu"]));
 
   // init W
   if (model_list["W"] != R_NilValue) {
@@ -281,8 +214,9 @@ const VectorXd Latent::get_parameter() {
     parameter.segment(n_theta_K + n_theta_mu + n_theta_sigma, n_theta_nu) =
         theta_nu;
 
-  if (nig_std_active())
-    parameter.segment(n_theta_K, 3) = nig_std_from_native();
+  const int offset = nig_std_offset();
+  if (offset >= 0)
+    parameter.segment<3>(offset) = nig_std_from_native();
 
   if (debug) {
     if (std::isnan(parameter(0)) || std::isnan(-parameter(0)))
@@ -426,9 +360,10 @@ void Latent::set_parameter_and_update(const VectorXd &theta,
                                       bool with_precond) {
   // The optimiser may be working in the standardised coordinates; everything
   // below (and every derivative) stays native, so convert on the way in.
-  if (nig_std_active()) {
+  const int offset = nig_std_offset();
+  if (offset >= 0) {
     double tm, ts, tn;
-    nig_std_to_native(theta.segment(n_theta_K, 3), tm, ts, tn);
+    nig_std_to_native(theta.segment<3>(offset), tm, ts, tn);
     if (!fix_flag[latent_fix_theta_K])
       theta_K = theta.segment(0, n_theta_K);
     theta_mu(0) = tm;
@@ -603,8 +538,8 @@ void Latent::compute_theta_K(bool need_grad, bool rao_blackwell) {
     }
 
     for (int l = 0; l < n_theta_K; l++) {
-      grad(l) +=
-          PriorUtil::d_log_dens(prior_K_type[l], prior_K_param[l], theta_K(l));
+      grad(l) += coefficient_prior_weight *
+          prior_K[l].d_log_dens(theta_K(l));
     }
 
     // apply per-parameter fixing mask from operator (if provided)
@@ -653,14 +588,7 @@ void Latent::compute_theta_mu(bool need_grad, bool rao_blackwell) {
                       .dot(getK() * WW - mu.cwiseProduct(V - h));
       }
     }
-    if (prior_mu_target == "coef") {
-      for (int l = 0; l < n_theta_mu; l++) {
-        grad(l) += PriorUtil::d_log_dens(prior_mu_type, prior_mu_param,
-                                         theta_mu(l));
-      }
-    } else {
-      grad += B_mu.transpose() * prior_score_vec(prior_mu_type, prior_mu_param, mu);
-    }
+    prior_mu.add_noise_score(grad, theta_mu, B_mu, coefficient_prior_weight);
   }
 
   deriv_cache.grad_theta_mu = grad;
@@ -693,26 +621,8 @@ void Latent::compute_theta_sigma(bool need_grad, bool rao_blackwell) {
         grad(j++) = all_grad(i);
       }
     }
-    if (prior_sigma_target == "coef") {
-      j = 0;
-      for (int l = 0; l < theta_sigma.size(); l++) {
-        if (!fix_theta_sigma_vec[l]) {
-          grad(j++) += PriorUtil::d_log_dens(prior_sigma_type, prior_sigma_param,
-                                             theta_sigma(l));
-        }
-      }
-    } else {
-      VectorXd sigma_lp = B_sigma * theta_sigma;
-      VectorXd prior_full = B_sigma.transpose() *
-                            prior_score_vec(prior_sigma_type, prior_sigma_param,
-                                            sigma_lp);
-      j = 0;
-      for (int l = 0; l < prior_full.size(); l++) {
-        if (!fix_theta_sigma_vec[l]) {
-          grad(j++) += prior_full(l);
-        }
-      }
-    }
+    prior_sigma.add_noise_score(grad, theta_sigma, B_sigma,
+                               coefficient_prior_weight, fix_theta_sigma_vec);
   }
 
   deriv_cache.grad_theta_sigma = grad;
@@ -749,16 +659,7 @@ void Latent::compute_theta_nu(bool need_grad) {
 
   VectorXd grad_out = -grad;
   if (n_theta_nu > 0 && !fix_flag[latent_fix_theta_nu]) {
-    if (prior_nu_target == "coef") {
-      for (int l = 0; l < n_theta_nu; ++l) {
-        grad_out(l) +=
-            PriorUtil::d_log_dens(prior_nu_type, prior_nu_param, theta_nu(l));
-      }
-    } else {
-      VectorXd nu_lp = B_nu * theta_nu;
-      grad_out +=
-          B_nu.transpose() * prior_score_vec(prior_nu_type, prior_nu_param, nu_lp);
-    }
+    prior_nu.add_noise_score(grad_out, theta_nu, B_nu, coefficient_prior_weight);
   }
 
   deriv_cache.grad_theta_nu = grad_out;
@@ -930,6 +831,14 @@ void Latent::nig_std_to_native(const VectorXd &t, double &theta_mu_out,
   theta_mu_out = v(0);
   theta_sigma_out = v(1);
   theta_nu_out = v(2);
+}
+
+void Latent::transform_nig_gradient(VectorXd &gradient) const {
+  const int offset = nig_std_offset();
+  if (offset >= 0) {
+    auto triple = gradient.segment<3>(offset);
+    triple = nig_std_jacobian().transpose() * triple.eval();
+  }
 }
 
 MatrixXd Latent::nig_std_jacobian() const {

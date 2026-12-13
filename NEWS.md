@@ -1,4 +1,4 @@
-# ngme2 1.0.2
+# ngme2 1.0.3
 
 * Count shared coefficient priors once per update across replicates, including
   when sampling one replicate by size. Field priors still apply at every node.
@@ -16,6 +16,9 @@
   noise the bound is `nu_lower_bound + 10000`.
 * Report clipped updates per chain in `attr(fit, "clipped_steps")`, even
   when trajectory storage is disabled.
+
+# ngme2 1.0.2
+
 * Show transformed latent NIG traces and SGLD draws in model coordinates.
   `get_trajectories()` now uses the same model scale, and `ngme_batch_ci()`
   uses an analytic NIG Jacobian for uncertainty, including near symmetry.

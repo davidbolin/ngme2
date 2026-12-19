@@ -183,6 +183,7 @@ BlockModel::BlockModel(const Rcpp::List &block_model, unsigned long seed)
   n_latent = latents_in.size(); // how many latent model
   if (n_latent == 0)
     rao_blackwell = false;
+  int param_offset = 0;
   for (int i = 0; i < n_latent; ++i) {
     // construct acoording to models
     Rcpp::List latent_in = Rcpp::as<Rcpp::List>(latents_in[i]);
@@ -229,6 +230,20 @@ BlockModel::BlockModel(const Rcpp::List &block_model, unsigned long seed)
     latent_in["nig_param_std"] = nig_param_std;
     unsigned long latent_seed = seed + (i + 1) * 1000;
     latents.push_back(std::make_shared<Latent>(latent_in, latent_seed));
+
+    // Unlike fixed noise coefficients, fixed operator and regression
+    // coefficients retain their slots in the optimizer and trajectory.
+    const auto &latent = latents.back();
+    const auto fixed = latent->fixed_K_mask();
+    for (int j = 0; j < latent->get_n_theta_K(); ++j) {
+      if (fixed[j])
+        fixed_parameters_.emplace_back(param_offset + j, latent->get_theta_K()(j));
+    }
+    param_offset += latent->get_n_params();
+  }
+  if (fix_flag[block_fix_beta]) {
+    for (int j = 0; j < n_feff; ++j)
+      fixed_parameters_.emplace_back(n_la_params + n_merr + j, beta(j));
   }
 
   if (debug)
@@ -695,8 +710,7 @@ VectorXd BlockModel::get_parameter() {
   }
   thetas.segment(n_la_params, n_merr) = get_theta_merr();
 
-  if (!fix_flag[block_fix_beta])
-    thetas.segment(n_la_params + n_merr, n_feff) = beta;
+  thetas.segment(n_la_params + n_merr, n_feff) = beta;
 
   if (debug)
     ngme_io::out() << "Finish block get_parameter" << std::endl;

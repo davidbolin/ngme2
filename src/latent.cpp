@@ -203,8 +203,7 @@ Rcpp::List Latent::output() const {
 const VectorXd Latent::get_parameter() {
   VectorXd parameter = VectorXd::Zero(n_params);
 
-  if (!fix_flag[latent_fix_theta_K])
-    parameter.segment(0, n_theta_K) = theta_K;
+  parameter.segment(0, n_theta_K) = theta_K;
   if (!fix_flag[latent_fix_theta_mu])
     parameter.segment(n_theta_K, n_theta_mu) = theta_mu;
   // Handle vector-based fixing for theta_sigma

@@ -18,6 +18,7 @@ BlockModel - for ngme each replicate
 #include <memory>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 using Eigen::MatrixXd;
@@ -110,6 +111,7 @@ protected:
   // double nu {1};
 
   // optimize related
+  vector<std::pair<int, double>> fixed_parameters_;
   VectorXd stepsizes;
   int counting{0};
   VectorXd indicate_threshold, steps_to_threshold;
@@ -399,6 +401,10 @@ public:
   int get_n_params() const { return n_params; }
 
   VectorXd get_parameter();
+  void restore_fixed_parameters(VectorXd &parameters) const {
+    for (const auto &entry : fixed_parameters_)
+      parameters(entry.first) = entry.second;
+  }
   void limit_measurement_nu(VectorXd &parameters) const;
   void set_coefficient_prior_weight(double weight) {
     coefficient_prior_weight = weight;

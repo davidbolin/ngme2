@@ -1,5 +1,8 @@
 # ngme2 1.0.3
 
+* Keep fixed operator and regression coefficients at their specified values in
+  SGLD draws, optimizer trajectories and saved chain states. This also covers
+  partially fixed ARMA models.
 * Count shared coefficient priors once per update across replicates, including
   when sampling one replicate by size. Field priors still apply at every node.
   The preconditioner uses the same weighting for its existing prior curvature

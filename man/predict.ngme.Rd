@@ -2,8 +2,7 @@
 % Please edit documentation in R/predict.R
 \name{predict.ngme}
 \alias{predict.ngme}
-\title{Predict function of ngme2
-predict using ngme after estimation}
+\title{Predict from a fitted ngme model}
 \usage{
 \method{predict}{ngme}(
   object,
@@ -19,7 +18,8 @@ predict using ngme after estimation}
   train_idx = NULL,
   chain_combine = c("param_mean", "predictive_average"),
   return_samples = FALSE,
-  ...
+  ...,
+  forecast = c("joint", "forward")
 )
 }
 \arguments{
@@ -37,7 +37,7 @@ vector or matrix (n * 2) for spatial coords}
 "lp" is linear predictor (including fixed effect and all sub-models)
 "response" is the linear predictor plus a fresh measurement-noise draw}
 
-\item{group}{which filed to predict
+\item{group}{which field to predict
 (used for bivariate model, should be of same length as map)}
 
 \item{estimator}{what type of estimator. Options include:
@@ -71,11 +71,46 @@ requested output in `attr(ret, "samples")`. For `type = "response"`, the
 attached samples are response predictive draws.}
 
 \item{...}{additional arguments (currently unused)}
+
+\item{forecast}{Use \code{"joint"} (default) for the usual joint posterior
+draws. Set \code{forecast = "forward"} to simulate fresh AR(1) innovations
+after the last training observation. Supply this argument by name.}
 }
 \value{
-a list of outputs contains estimation of operator paramters, noise parameters
+A list of the requested summaries. For \code{type = "response"}
+  or \code{return_samples = TRUE}, the \code{samples} attribute contains
+  output draws (one row per prediction, one column per draw). With
+  \code{chain_combine = "param_mean"}, \code{latent_samples} then holds
+  the corresponding full latent paths. For AR(1) predictions without
+  output draws, \code{samples} holds the latent paths.
 }
 \description{
-Predict function of ngme2
-predict using ngme after estimation
+Predict from a fitted ngme model
+}
+\details{
+Forward simulation requires one replicate with a single \code{ar1()} field,
+stationary Gaussian or NIG innovations with independent mixing variables,
+and independent Gaussian measurement noise of constant variance.
+All requested times must be on the fitted unit-spaced mesh and strictly
+after the last observation retained by \code{train_idx}. Include future
+times in the mesh when specifying the model. Use \code{type = "lp"},
+\code{type = "response"} or the field name. Use joint prediction for
+interpolation, fixed latent states or mixing variables, and other models.
+
+Each posterior draw keeps its training states and gets a new path through
+every remaining mesh point, including gaps. Repeated times share the same
+latent state, with separate measurement errors for \code{type = "response"}.
+Only the new innovations are independent across draws. Training states can
+still be autocorrelated. Subsetting training data does not refit parameters.
+}
+\examples{
+# Forecast on a mesh extending two steps past the observed years.
+d <- data.frame(year = 2000:2003, y = c(0.4, 1.1, 0.8, 0.5))
+fit <- ngme(y ~ 0 + f(year, model = ar1(mesh = 2000:2005, rho = 0.6),
+                      name = "state", noise = noise_nig(mu = 1, nu = 3)),
+            data = d, family = noise_normal(sigma = 0.2),
+            control_opt = control_opt(estimation = FALSE))
+p <- predict(fit, map = list(state = 2004:2005), type = "response",
+             forecast = "forward", estimator = "mean", seed = 42)
+p$mean
 }

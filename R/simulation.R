@@ -82,7 +82,8 @@ simulate.ngme_model <- function(
 
 simulate_noise <- function(
     noise_type, h_vec, mu_vec, sigma_vec, nu_vec, seed, single_V) {
-  set.seed(seed)
+  # A NULL seed continues the R stream established by predict.ngme().
+  if (!is.null(seed)) set.seed(seed)
   stopifnot(
     length(mu_vec) == length(sigma_vec),
     length(mu_vec) == length(nu_vec),
@@ -93,6 +94,8 @@ simulate_noise <- function(
   if (noise_type == "normal") {
     V <- h_vec
   } else if (noise_type == "nig" || noise_type == "normal_nig") {
+    # The C++ GIG sampler needs its own positive seed (zero uses the clock).
+    if (is.null(seed)) seed <- ngme_random_seed()
     V <- if (single_V) {
       h_vec * ngme2::rig(1, a = nu_vec[1], b = nu_vec[1], seed = seed)
     } else {

@@ -163,10 +163,10 @@ predict_ngme_param_mean <- function(
     sampling_size = 500,
     burnin_size = 100,
     seed = ngme_random_seed(),
+    noise_seed = NULL,
     replicate = NULL,
     train_idx = NULL,
-    return_samples = FALSE,
-    noise_seed = NULL) {
+    return_samples = FALSE) {
   fm <- attr(object, "fit")$formula
   ngme <- object$replicates[[resolve_predict_replicate(object, replicate)]]
   seed_int <- normalize_prediction_seed(seed)

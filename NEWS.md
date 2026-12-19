@@ -1,5 +1,8 @@
 # ngme2 1.0.3
 
+* Stabilize Rao-Blackwellized gradients for nearly noiseless observations
+  when a latent coefficient loads on just one observation, including AR(1)
+  series with gaps. This avoids large spurious fixed-effect updates.
 * Keep fixed operator and regression coefficients at their specified values in
   SGLD draws, optimizer trajectories and saved chain states. This also covers
   partially fixed ARMA models.

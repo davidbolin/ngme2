@@ -247,6 +247,7 @@ protected:
   // chol_QQ still match the current state; every mutator that can invalidate
   // them calls invalidate_QQ() / invalidate_AZ().
   bool QQ_valid{false};
+  double qq_jitter_{0.0}; // diagonal added to Q + QQ_measure in update_QQ
   // Q = K' diag(1/SV) K rebuilt every Gibbs draw. K's pattern is fixed for a
   // fit while 1/SV is not, so the symbolic phase of the triple product is
   // repeated for nothing; the cache below keeps the destination slots and
@@ -625,18 +626,19 @@ public:
 
   // Methods for managing Gibbs samples for preconditioner
   // --------- Fixed effects and Measurement error  ------------
-  VectorXd grad_beta();
+  void stabilize_rb_residual(VectorXd &residual, const VectorXd &precision) const;
+  VectorXd grad_beta(const VectorXd &score);
 
   VectorXd get_theta_merr() const;
-  VectorXd grad_theta_mu();
-  VectorXd grad_theta_sigma();
+  VectorXd grad_theta_mu(const VectorXd &residual);
+  VectorXd grad_theta_sigma(const VectorXd &residual);
   // Expected information of the marginal likelihood (given V) for the free
   // measurement theta_sigma; uncorrelated measurement noise only.
   MatrixXd fisher_theta_sigma();
   // Mode of the standardised NIG coordinates (nig_std.h) the optimiser uses
   // for the measurement noise; 0 when they do not apply.
   int merr_nig_mode() const { return merr_nig_eligible ? nig_param_std : 0; }
-  VectorXd grad_theta_merr();
+  VectorXd grad_theta_merr(const VectorXd &residual);
   void set_theta_merr(const VectorXd &theta_merr);
 
   // get length of W,V of iterations

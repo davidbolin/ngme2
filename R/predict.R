@@ -63,6 +63,14 @@ predict.ngme <- function(
   if (chain_combine == "predictive_average") {
     chain_fits <- resolve_ngme_chain_fits(object)
     if (length(chain_fits) > 1) {
+      # Consecutive posterior seeds would reuse a whole chain of measurement
+      # errors across adjacent calls. Derive noise seeds from the call instead.
+      noise_seeds <- if (identical(type, "response")) {
+        with_prediction_noise_seed(
+          normalize_prediction_seed(seed),
+          sample.int(.Machine$integer.max, length(chain_fits))
+        )
+      }
       chain_preds <- lapply(seq_along(chain_fits), function(i) {
         predict_ngme_param_mean(
           object = chain_fits[[i]],
@@ -73,7 +81,8 @@ predict.ngme <- function(
           estimator = estimator,
           sampling_size = sampling_size,
           burnin_size = burnin_size,
-          seed = seed + i - 1L,
+          seed = as.numeric(seed) + (i - 1L),
+          noise_seed = noise_seeds[[i]],
           replicate = replicate,
           train_idx = train_idx,
           return_samples = return_samples
@@ -156,7 +165,8 @@ predict_ngme_param_mean <- function(
     seed = ngme_random_seed(),
     replicate = NULL,
     train_idx = NULL,
-    return_samples = FALSE) {
+    return_samples = FALSE,
+    noise_seed = NULL) {
   fm <- attr(object, "fit")$formula
   ngme <- object$replicates[[resolve_predict_replicate(object, replicate)]]
   seed_int <- normalize_prediction_seed(seed)
@@ -225,7 +235,7 @@ predict_ngme_param_mean <- function(
         noise = ngme$noise,
         n_pred = nrow(output_samples),
         n_samp = ncol(output_samples),
-        seed = seed_int + 100000L
+        seed = if (is.null(noise_seed)) seed_int else noise_seed
       )
       output_samples <- ensure_prediction_sample_matrix(output_samples + noise_draws)
     }
@@ -587,6 +597,17 @@ prediction_map_size <- function(map, model_names = names(map)) {
 }
 
 
+with_prediction_noise_seed <- function(seed, code) {
+  # R's Mersenne Twister starts seeds 0 and 1 one uniform apart. Gamma
+  # sampling can then synchronize across calls, even without reseeding.
+  # Initialize a fresh session so withr can restore its original RNG kind.
+  if (!exists(".Random.seed", envir = globalenv(), inherits = FALSE)) {
+    set.seed(NULL)
+  }
+  withr::with_seed(seed, code, .rng_kind = "L'Ecuyer-CMRG")
+}
+
+
 simulate_predictive_noise_draws <- function(noise, n_pred, n_samp, seed) {
   if (length(noise$noise_type) == 2) {
     stop("type = 'response' does not currently support bivariate measurement noise.")
@@ -609,17 +630,19 @@ simulate_predictive_noise_draws <- function(noise, n_pred, n_samp, seed) {
     param_name = "nu"
   )
 
-  noise_draws <- vapply(seq_len(n_samp), function(i) {
+  # Continue one R stream across columns. Each column still gets its own V
+  # when single_V shares a mixing variable across prediction locations.
+  noise_draws <- with_prediction_noise_seed(seed, vapply(seq_len(n_samp), function(i) {
     simulate_noise(
       noise_type = noise$noise_type,
       h_vec = h_vec,
       mu_vec = mu_vec,
       sigma_vec = sigma_vec,
       nu_vec = nu_vec,
-      seed = seed + i,
+      seed = NULL,
       single_V = noise$single_V
     )
-  }, numeric(n_pred))
+  }, numeric(n_pred)))
 
   matrix(noise_draws, nrow = n_pred, ncol = n_samp)
 }

@@ -97,6 +97,15 @@ predict.ngme <- function(
 
   if (chain_combine == "predictive_average") {
     chain_fits <- resolve_ngme_chain_fits(object)
+    # Adjacent calls share posterior seeds across chains. Draw the innovation
+    # seeds from the call's forward stream before applying the chain offsets.
+    forward_seeds <- if (forecast == "forward" && length(chain_fits) > 1L) {
+      seed <- as.numeric(seed)
+      withr::with_seed(
+        forward_ar1_seed(normalize_prediction_seed(seed)),
+        sample.int(.Machine$integer.max, length(chain_fits))
+      )
+    }
     if (length(chain_fits) > 1) {
       chain_preds <- lapply(seq_along(chain_fits), function(i) {
         predict_ngme_param_mean(
@@ -112,7 +121,8 @@ predict.ngme <- function(
           replicate = replicate,
           train_idx = train_idx,
           return_samples = return_samples,
-          forecast = forecast
+          forecast = forecast,
+          forward_seed = forward_seeds[[i]]
         )
       })
 
@@ -194,7 +204,8 @@ predict_ngme_param_mean <- function(
     replicate = NULL,
     train_idx = NULL,
     return_samples = FALSE,
-    forecast = "joint") {
+    forecast = "joint",
+    forward_seed = NULL) {
   fm <- attr(object, "fit")$formula
   ngme <- object$replicates[[resolve_predict_replicate(object, replicate)]]
   seed_int <- normalize_prediction_seed(seed)
@@ -243,7 +254,9 @@ predict_ngme_param_mean <- function(
     samples_W <- do.call(cbind, samples_W)
   }
   if (forecast == "forward") {
-    samples_W <- simulate_forward_ar1(ngme$models[[1]], samples_W, last, seed_int)
+    samples_W <- simulate_forward_ar1(
+      ngme$models[[1]], samples_W, last, forward_seed %||% forward_ar1_seed(seed_int)
+    )
   }
 
   use_output_samples <- identical(type, "response") ||
@@ -657,7 +670,7 @@ simulate_predictive_noise_draws <- function(noise, n_pred, n_samp, seed) {
     param_name = "sigma"
   )
   nu_vec <- recycle_predictive_noise_param(
-    as.numeric(noise$nu_lower_bound + exp(noise$B_nu %*% noise$theta_nu)),
+    as.numeric((noise$nu_lower_bound %||% 0) + exp(noise$B_nu %*% noise$theta_nu)),
     n_pred = n_pred,
     param_name = "nu"
   )

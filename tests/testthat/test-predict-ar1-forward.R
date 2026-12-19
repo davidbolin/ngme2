@@ -46,6 +46,50 @@ test_that("forward draws preserve training states and share one path across hori
   expect_identical(attr(summary, "samples"), W)
 })
 
+test_that("forward averaging keeps posterior seeds but separates chain innovations", {
+  fit <- forward_fit()
+  # Identical fits expose reused innovations without parameter differences.
+  attr(fit, "chain_fits") <- list(fit, fit)
+  pred <- function(seed, forecast = "forward", return_samples = TRUE) {
+    predict(fit, map = list(w = 2003:2006), train_idx = 1:2, type = "w",
+            chain_combine = "predictive_average", forecast = forecast,
+            estimator = "mean", sampling_size = 32L, burnin_size = 3L,
+            return_samples = return_samples, seed = seed)
+  }
+  a <- pred(233L)
+  expect_identical(a, pred(233L))
+  expect_identical(pred(.Machine$integer.max), pred(0L))
+  x <- attr(a, "samples")
+  expect_identical(dim(x), c(4L, 64L))
+  expect_equal(a$mean, rowMeans(x))
+
+  paths <- attr(pred(233L, return_samples = FALSE), "samples")
+  joint <- attr(pred(233L, "joint", return_samples = FALSE), "samples")
+  expect_identical(paths[1:3, ], joint[1:3, ])
+  expect_equal(x, paths[4:7, ])
+  innovations <- function(w) w[4:7, ] + 0.6 * w[3:6, ]
+  next_paths <- attr(pred(234L, return_samples = FALSE), "samples")
+  # Chain 2 and the next call's chain 1 share a posterior seed.
+  expect_identical(paths[1:3, 33:64], next_paths[1:3, 1:32])
+  e <- innovations(paths)
+  expect_false(isTRUE(all.equal(e[, 1:32], e[, 33:64])))
+  expect_false(isTRUE(all.equal(e[, 33:64], innovations(next_paths)[, 1:32])))
+})
+
+test_that("forward NIG prediction defaults a missing nu lower bound to zero", {
+  fit <- forward_fit(noise_nig(mu = 1, nu = 3, nu_lower_bound = 0))
+  legacy <- fit
+  legacy$replicates[[1]]$models[[1]]$noise$nu_lower_bound <- NULL
+  legacy$replicates[[1]]$noise$nu_lower_bound <- NULL
+  pred <- function(object) {
+    predict(object, map = list(w = 2003:2006), train_idx = 1:2,
+            data = data.frame(x = 1:4), type = "response",
+            forecast = "forward", estimator = "mean", sampling_size = 16L,
+            burnin_size = 3L, seed = 42L, return_samples = TRUE)
+  }
+  expect_identical(pred(legacy), pred(fit))
+})
+
 test_that("forward NIG innovations have the fitted law and remove Gibbs persistence", {
   fit <- forward_fit()
   innovations <- function(method) {

@@ -56,23 +56,28 @@ forward_ar1_origin <- function(model, map) {
   last
 }
 
+# Keep the forward stream separate from posterior and measurement draws.
+# The GIG sampler treats zero as a request for a time-based seed.
+forward_ar1_seed <- function(seed) {
+  1 + (seed + 49999) %% .Machine$integer.max
+}
+
 simulate_forward_ar1 <- function(model, samples_W, last, seed) {
   future <- seq.int(last + 1L, nrow(samples_W))
   n <- length(future) * ncol(samples_W)
   noise <- model$noise
   nig <- noise$noise_type == "nig"
+  nu <- if (nig) (noise$nu_lower_bound %||% 0) + exp(noise$theta_nu) else 1
   rho <- ar1_th2a(model$theta_K)
 
-  # One stream for the whole suffix, separate from the posterior and response
-  # seeds. The GIG sampler treats zero as a request for a time-based seed.
   withr::local_preserve_seed()
   innovations <- simulate_noise(
     noise_type = noise$noise_type,
     h_vec = rep(1, n),
     mu_vec = rep(if (nig) noise$theta_mu else 0, n),
     sigma_vec = rep(exp(noise$theta_sigma), n),
-    nu_vec = rep(if (nig) noise$nu_lower_bound + exp(noise$theta_nu) else 1, n),
-    seed = 1 + (seed + 49999) %% .Machine$integer.max,
+    nu_vec = rep(nu, n),
+    seed = seed,
     single_V = FALSE
   )
   dim(innovations) <- c(ncol(samples_W), length(future))

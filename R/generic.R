@@ -131,6 +131,13 @@ generic <- function(
     }
   }
 
+  # The native operator consumes transforms in parameter order. Match the
+  # names used by compute_coef_new() even when the list was supplied out of order.
+  if (length(theta_K) && !is.null(names(theta_K)) &&
+      setequal(names(theta_K), names(trans))) {
+    trans <- trans[names(theta_K)]
+  }
+
   # Validate the structure of trans
   if (length(theta_K) > 0) {
     # Only validate trans if we have parameters

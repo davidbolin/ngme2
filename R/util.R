@@ -926,55 +926,44 @@ ngme_post_samples <- function(
   }
 }
 
-#' @title variance of the data or the latent field
-#' @description
-#' Compute the variance of the data or the latent field
-#'
-#' @param ngme_object ngme_model
-#' @param model_name
-#'   if model_name = "data", then return the covariance matrix of the data (without measurement noise)
-#'   if the model_name is the name or index of the latent, then return the covariance matrix of the latent field
-#' @param replicate which replicate (default = 1)
-#'
-#' @return a data.frame of posterior samples (mesh_size * n_post_samples)
+#' @title Covariance of the data or a latent field
+#' @description Average the field covariance conditional on the sampled
+#'   mixing variables. For Gaussian innovations this is the field covariance.
+#'   For mixtures this excludes variation of the conditional mean.
+#' @param ngme_object A fitted ngme object.
+#' @param model_name A latent name or index, or "data" for the sum of the
+#'   mapped field covariances without measurement noise.
+#' @param replicate Which replicate (default 1).
+#' @return A covariance matrix.
 #' @export
 ngme_cov_matrix <- function(
     ngme_object,
     model_name = "data",
     replicate = 1) {
-  ngme_rep <- ngme_object$replicates[[replicate]]
-
+  block <- ngme_object$replicates[[replicate]]
   stopifnot(
     "Please provide the correct ngme object." = inherits(ngme_object, "ngme"),
     "Please provide the correct model name or index." =
-      model_name %in% c(
-        "data",
-        sapply(ngme_rep$models, function(model) model$name),
-        1:length(ngme_rep$models)
-      )
+      model_name %in% c("data", names(block$models), seq_along(block$models)),
+    "The fitted object must contain mixing samples." = !is.null(block$post_V)
   )
 
-  if (model_name == "data") {
-    V_mean <- apply(ngme_rep$post_V, 1, mean)
-
-    diag_K <- Matrix::bdiag(
-      sapply(ngme_rep$models, function(model) model$operator$K)
-    )
-
-    Q <- diag_K %*% diag(1 / V_mean) %*% Matrix::t(diag_K)
-    block_A <- Reduce(cbind, sapply(ngme_rep$models, function(model) model$A))
-
-    # return A Q^(-1) A^t,
-    return(block_A %*% Matrix::solve(Q, Matrix::t(block_A)))
-  } else {
-    K <- ngme_rep$models[[model_name]]$operator$K
-
-    idx <- idx_range(ngme_rep, model_name)
-    V_mean <- apply(ngme_rep$post_V[idx, , ], 1, mean)
-
-    Q <- K %*% diag(1 / V_mean) %*% Matrix::t(K)
-    return(solve(Q))
+  # For the observation map H = A Z (or Z alone), solve for (H K^-1)'.
+  # Avoid squaring the condition number by forming a precision matrix.
+  V <- rowMeans(block$post_V)
+  covariance <- function(i) {
+    model <- block$models[[i]]
+    op <- model$operator
+    H <- if (model_name == "data") model$A %*% op$Z else op$Z
+    sigma <- exp(as.numeric(model$noise$B_sigma %*% model$noise$theta_sigma))
+    sd <- sigma * sqrt(V[idx_range(block, i)])
+    map_t <- Matrix::solve(Matrix::t(op$K), Matrix::t(H))
+    Matrix::crossprod(Matrix::Diagonal(x = sd) %*% map_t)
   }
+  if (model_name == "data") {
+    return(Reduce(`+`, lapply(seq_along(block$models), covariance)))
+  }
+  covariance(model_name)
 }
 
 
@@ -1025,7 +1014,7 @@ ngme_build_A <- function(model, mesh, map, operator, group, group_levels = NULL)
 
     # Match by child name even if factor levels are reversed, or prediction
     # asks for a single field. Preserve positional labels on older models.
-    if (length(operator$model_names) == 2L && all(group %in% operator$model_names)) {
+    if (length(operator$model_names) == 2L && all(group_levels %in% operator$model_names)) {
       group_levels <- operator$model_names
     }
     if (length(group_levels) != 2L) stop("A bivariate model requires two field levels.")

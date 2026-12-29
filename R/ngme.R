@@ -140,7 +140,10 @@ ngme <- function(
   attr(ngme_model, "fit") <- fit
   attr(ngme_model, "estimation_enabled") <- control_opt$estimation
 
-  if (isTRUE(control_opt$estimation)) check_arma_identifiable(ngme_model)
+  if (isTRUE(control_opt$estimation)) {
+    check_arma_identifiable(ngme_model)
+    for (latent in ngme_model$replicates[[1]]$models) check_field_scale(latent)
+  }
 
   # Check if using bfgs for non-Gaussian model
   if (control_opt$sgd_method == "bfgs") {
@@ -905,19 +908,34 @@ ngme_refresh_operator <- function(op, theta_K) {
       op$c1 <- exp(theta_K[["c1"]])
       op$c2 <- exp(theta_K[["c2"]])
     }
-  } else if (op$model == "bv_matern") {
-    idx <- ngme_child_indices(op$first, op$second, 4L - isTRUE(op$fix_theta))
   }
+  # Reuse the refreshed matrices at every level. In particular, the native
+  # fractional builder produces both K and Z in one call per spatial child.
   if (!is.null(idx)) {
     op$first <- ngme_refresh_operator(op$first, theta_K[idx$first])
     op$second <- ngme_refresh_operator(op$second, theta_K[idx$second])
+    op$K <- op$update_K(theta_K, op$first$K, op$second$K)
+    op$Z <- op$update_Z(theta_K, op$first$Z, op$second$Z)
   } else if (op$model == "field_scale") {
     p <- op$operator$n_theta_K
     op$operator <- ngme_refresh_operator(op$operator, theta_K[seq_len(p)])
     op$gamma <- unname(theta_K[p + seq_along(op$gamma)])
+    op$K <- op$update_K(theta_K, op$operator$K)
+    op$Z <- op$update_Z(theta_K, op$operator$Z)
+  } else if (op$model == "matern" && !is.null(op$update_Z)) {
+    if (!op$fix_alpha) op$alpha <- op$param_trans[[1]](theta_K[[1]])
+    pair <- ngme_operator_matrices_cpp(op, theta_K)
+    op$K <- pair$K
+    op$Z <- pair$Z
+  } else {
+    if (op$model == "bv_matern") {
+      idx <- ngme_child_indices(op$first, op$second, 4L - isTRUE(op$fix_theta))
+      op$first <- ngme_refresh_operator(op$first, theta_K[idx$first])
+      op$second <- ngme_refresh_operator(op$second, theta_K[idx$second])
+    }
+    op$K <- ngme_child_K(op, theta_K)
+    op$Z <- ngme_child_Z(op, theta_K)
   }
-  op$K <- ngme_child_K(op, theta_K)
-  op$Z <- ngme_child_Z(op, theta_K)
   op$theta_K <- theta_K
   op
 }

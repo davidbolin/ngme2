@@ -66,17 +66,15 @@ field_scale <- function(operator, F, gamma = numeric(ncol(F))) {
     }
     Matrix::Diagonal(x = mult)
   }
-  update_K <- function(theta_K) {
+  update_K <- function(theta_K, K = ngme_child_K(operator, theta_K[seq_len(p)])) {
     if (length(theta_K) != p + ncol(F)) stop("Incorrect field_scale parameter length.")
-    K <- ngme_child_K(operator, theta_K[seq_len(p)])
     if (!scale_Z) K <- K %*% multiplier(theta_K)
     ngme_as_sparse(K)
   }
-  update_Z <- function(theta_K) {
+  update_Z <- function(theta_K, Z = ngme_child_Z(operator, theta_K[seq_len(p)])) {
     if (length(theta_K) != p + ncol(F)) stop("Incorrect field_scale parameter length.")
-    if (!scale_Z) return(operator$Z)
-    Z <- multiplier(theta_K) %*% ngme_child_Z(operator, theta_K[seq_len(p)])
-    ngme_as_sparse(Z)
+    if (!scale_Z) return(Z)
+    ngme_as_sparse(multiplier(theta_K) %*% Z)
   }
   param_name <- make.unique(c(operator$param_name, paste0("gamma", seq_len(ncol(F)))))
   theta_K <- setNames(c(operator$theta_K, gamma), param_name)
@@ -85,9 +83,25 @@ field_scale <- function(operator, F, gamma = numeric(ncol(F))) {
     F = F, gamma = gamma, scale_Z = scale_Z, h = operator$h,
     theta_K = theta_K, param_name = param_name,
     param_trans = c(operator$param_trans, rep(list(identity), ncol(F))),
-    K = update_K(theta_K), Z = update_Z(theta_K),
+    K = update_K(theta_K, operator$K), Z = update_Z(theta_K, operator$Z),
     update_K = update_K, update_Z = update_Z,
     symmetric = scale_Z && operator$symmetric,
     zero_trace = operator$zero_trace || p == 0L
   )
+}
+
+# With free component amplitudes a common noise scale can absorb the same
+# change in both amplitudes. Check only fits, allowing centered contrasts.
+check_field_scale <- function(latent) {
+  pair <- if (latent$model == "tp") latent$operator$second else latent$operator
+  if (latent$fix_theta_K || pair$model != "bv" || !isTRUE(pair$use_c_param) ||
+      !("field_scale" %in% c(pair$first$model, pair$second$model))) {
+    return(invisible(NULL))
+  }
+  free <- with(latent$noise, B_sigma[, !fix_theta_sigma, drop = FALSE])
+  if (ncol(free) && qr(cbind(free, 1))$rank == qr(free)$rank) {
+    stop("With field_scale() and free c1 and c2, fix the global driving noise SD ",
+         "using fix_theta_sigma = TRUE or set use_c_param = FALSE.")
+  }
+  invisible(NULL)
 }

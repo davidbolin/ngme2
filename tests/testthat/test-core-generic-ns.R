@@ -656,3 +656,10 @@ test_that("generic_ns positions preserve declaration order inside a tensor produ
   expect_equal(as.matrix(native$dK[[1]]), diag(6), tolerance = 1e-8)
   expect_equal(as.matrix(native$dK[[2]]), 2 * diag(6), tolerance = 1e-8)
 })
+
+test_that("different scalar coefficients cannot be dropped from a transpose pair", {
+  op <- generic_ns(list(a = 2, b = 1), list(diag(1:2), matrix(c(2, 1, 1, 2), 2)),
+                   list(c(1, 3, 4), c(2, 4, 3)), h = c(1, 1))
+  expect_false(Matrix::isSymmetric(op$K))
+  expect_false(op$symmetric)
+})

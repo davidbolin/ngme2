@@ -81,6 +81,11 @@ test_that("shared scaled Matérn fits predict held-out sites with Gaussian and N
     M <- scaled_map(q)
     expect_equal(as.matrix(fitted$Z) %*% solve(as.matrix(fitted$K)), M)
 
+    if (noise$noise_type == "normal") {
+      S <- M %*% diag(as.numeric(op$h)) %*% t(M)
+      expect_equal(as.matrix(ngme_cov_matrix(fit, "field1")), S, tolerance = 1e-9)
+      expect_equal(as.matrix(ngme_cov_matrix(fit)), S[rows[!hold], rows[!hold]], tolerance = 1e-9)
+    }
     pred <- predict(fit, map = list(field1 = list(test$time, test$site)),
                     group = test$field, estimator = "mean", return_samples = TRUE,
                     seed = 27, sampling_size = 16, burnin_size = 5)
@@ -98,6 +103,14 @@ test_that("shared scaled Matérn fits predict held-out sites with Gaussian and N
 
 test_that("unsupported fractional combinations fail before fitting", {
   expect_error(matern(1:5, alpha = 3, rational_order = 5), "rational_order")
+  child <- field_scale(matern(1:5, alpha = 3), matrix(-2:2))
+  expect_error(bv(1:6, list(u = child, v = child), share_param = TRUE), "match the mesh")
+  expect_error(bv(1:5, list(u = matern(alpha = 2), v = matern(alpha = 4)),
+                  share_param = TRUE), "compatible")
+  op <- scaled_pair()
+  expect_error(ngme(y ~ 0 + f(list(time, site), model = op, noise = noise_normal()),
+                    data = data.frame(y = 1:2, time = 1:2, site = 1:2),
+                    group = c("u", "v")), "global driving noise SD")
   expect_error(bv_matern(1:5, list(u = matern(alpha = 3), v = matern(alpha = 3)),
                          group = c("u", "v")), "Use bv")
 })

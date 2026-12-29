@@ -98,3 +98,21 @@ test_that("bv checks layouts and propagates fixed masks through tp", {
   expect_equal(max(abs(native$dK[[4]])), 0)
   expect_gt(max(abs(native$dZ[[5]])), 0)
 })
+
+test_that("field selection does not change when predicting one group at a time", {
+  op <- bv(1:3, list(b = ar1(), c = ar1()))
+  rows <- function(group) {
+    ngme_build_A("bv", op$mesh, rep(1, length(group)), op, group, c("a", "b"))
+  }
+  expect_equal(as.numeric(rows("b")), as.numeric(rows(c("a", "b"))[2, ]))
+})
+
+test_that("generic transformations follow theta_K order through tp", {
+  S <- generic(c(a = 0.25, b = 0.75), list(diag(3), 2 * diag(3)), rep(1, 3),
+               trans = list(b = c("null", "identity"), a = c("identity", "null")),
+               mesh = 1:3)
+  op <- tp(iid(1:2), S)
+  expect_equal(as.matrix(op$K), diag(6) * 1.75)
+  expect_equal(as.matrix(op$update_K(op$theta_K)), as.matrix(op$K))
+  expect_equal(as.matrix(ngme_operator_matrices_cpp(op, op$theta_K)$K), as.matrix(op$K))
+})

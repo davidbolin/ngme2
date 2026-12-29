@@ -20,6 +20,10 @@ ngme_operator_layout <- function(op) {
               "fix_rho", "fix_phi", "fix_alpha", "stationary", "fix_theta",
               "use_c_param", "share_param", "param_map")
   layout <- op[intersect(fields, names(op))]
+  if (op$model == "matern") {
+    if (op$fix_alpha) layout$alpha <- as.numeric(op$alpha)
+    else layout$spatial_dim <- op$spatial_dim
+  }
   if (op$model == "arma") {
     layout$fixed <- op$theta_K[c(op$fix_rho, op$fix_phi)]
   }
@@ -109,6 +113,8 @@ bv <- function(
   stopifnot(
     "the theta should be in (-pi/2, pi/2)" = theta >= -pi / 2 & theta <= pi / 2,
     "bv() needs equally sized child operators" = nrow(first$K) == nrow(second$K),
+    "bv() child dimensions must match the mesh" =
+      is.null(mesh$n) || nrow(first$K) == mesh$n,
     "c1 and c2 must be finite and positive" =
       length(c1) == 1L && length(c2) == 1L && all(is.finite(c(c1, c2))) && c1 > 0 && c2 > 0,
     "share_param must be TRUE or FALSE" = isTRUE(share_param) || isFALSE(share_param)
@@ -133,24 +139,20 @@ bv <- function(
   )
   names(theta_K) <- param_name
 
-  update_K <- function(theta_K) {
+  update_K <- function(theta_K, K1 = ngme_child_K(first, theta_K[idx$first]),
+                       K2 = ngme_child_K(second, theta_K[idx$second])) {
     if (length(theta_K) != n_param) stop("Incorrect bv parameter length.")
     angle <- if (fix_theta) theta else atan(theta_K[1L])
     rho_idx <- if (fix_theta) 1L else 2L
     scales <- if (use_c_param) exp(theta_K[rho_idx + 1:2]) else c(c1, c2)
     D <- build_D(angle, theta_K[rho_idx])
     bigD <- kronecker(D, Matrix::Diagonal(nrow(first$K)))
-    bigD %*% Matrix::bdiag(
-      scales[1L] * ngme_child_K(first, theta_K[idx$first]),
-      scales[2L] * ngme_child_K(second, theta_K[idx$second])
-    )
+    bigD %*% Matrix::bdiag(scales[1L] * K1, scales[2L] * K2)
   }
-  update_Z <- function(theta_K) {
+  update_Z <- function(theta_K, Z1 = ngme_child_Z(first, theta_K[idx$first]),
+                       Z2 = ngme_child_Z(second, theta_K[idx$second])) {
     if (length(theta_K) != n_param) stop("Incorrect bv parameter length.")
-    Matrix::bdiag(
-      ngme_child_Z(first, theta_K[idx$first]),
-      ngme_child_Z(second, theta_K[idx$second])
-    )
+    Matrix::bdiag(Z1, Z2)
   }
 
   ngme_operator(
@@ -162,8 +164,8 @@ bv <- function(
     theta_K = theta_K,
     update_K = update_K,
     update_Z = update_Z,
-    K = update_K(theta_K),
-    Z = Matrix::bdiag(first$Z, second$Z),
+    K = update_K(theta_K, first$K, second$K),
+    Z = update_Z(theta_K, first$Z, second$Z),
     h = c(first$h, second$h),
     symmetric = FALSE,
     zero_trace = FALSE,
@@ -211,13 +213,15 @@ tp <- function(
   param_name <- make.unique(c(character(), first$param_name, second$param_name))
   names(theta_K) <- param_name
   idx <- ngme_child_indices(first, second)
-  update_K <- function(theta_K) {
+  update_K <- function(theta_K, K1 = ngme_child_K(first, theta_K[idx$first]),
+                       K2 = ngme_child_K(second, theta_K[idx$second])) {
     if (length(theta_K) != n_param) stop("Incorrect tp parameter length.")
-    ngme_child_K(first, theta_K[idx$first]) %x% ngme_child_K(second, theta_K[idx$second])
+    K1 %x% K2
   }
-  update_Z <- function(theta_K) {
+  update_Z <- function(theta_K, Z1 = ngme_child_Z(first, theta_K[idx$first]),
+                       Z2 = ngme_child_Z(second, theta_K[idx$second])) {
     if (length(theta_K) != n_param) stop("Incorrect tp parameter length.")
-    ngme_child_Z(first, theta_K[idx$first]) %x% ngme_child_Z(second, theta_K[idx$second])
+    Z1 %x% Z2
   }
   ngme_operator(
     mesh = list(first$mesh, second$mesh),

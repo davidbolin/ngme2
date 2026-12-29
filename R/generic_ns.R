@@ -344,15 +344,17 @@ generic_ns <- function(
 generic_ns_symmetric <- function(position, matrices, bases, n_param) {
   if (!all(vapply(matrices, Matrix::isSymmetric, logical(1)))) return(FALSE)
 
-  # With spatially constant bases every parameter factor is a scalar times I.
-  if (all(vapply(bases, function(B) all(diff(as.matrix(B)) == 0), logical(1)))) {
-    position <- lapply(position, function(term) term[term > n_param])
-  }
   diagonal <- c(rep(TRUE, n_param), vapply(matrices, Matrix::isDiagonal, logical(1)))
   terms <- Filter(function(term) !all(diagonal[term]), position)
 
-  # Transposition reverses the order of symmetric factors. Count duplicates
-  # so A D + D A qualifies while A D + A D + D A does not.
-  keys <- function(x) sort(vapply(x, paste, character(1), collapse = ",", USE.NAMES = FALSE))
+  # Constant parameter factors commute with every matrix. Keep their indices
+  # so a A B + b B A does not qualify when a and b are distinct coefficients.
+  constant <- all(vapply(bases, function(B) all(diff(as.matrix(B)) == 0), logical(1)))
+  key <- function(term) {
+    if (constant) term <- c(sort(term[term <= n_param]), term[term > n_param])
+    paste(term, collapse = ",")
+  }
+  # Transposition reverses symmetric factors. Count repeated terms too.
+  keys <- function(x) sort(vapply(x, key, character(1), USE.NAMES = FALSE))
   identical(keys(terms), keys(lapply(terms, rev)))
 }

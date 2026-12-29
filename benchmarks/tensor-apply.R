@@ -3,6 +3,10 @@
 # /usr/bin/time -l Rscript benchmarks/tensor-apply.R explicit
 # Rscript benchmarks/tensor-apply.R check
 # Time one coefficient update and matrix-vector product, excluding setup.
+# Reference run on macOS arm64, R 4.6.0 and Matrix 1.7-5, ten updates.
+# Factors took 5.3 ms/update and 213,630,976 bytes peak process RSS.
+# Explicit took 121.4 ms/update and 468,729,856 bytes peak process RSS.
+# Maximum absolute difference was 9.72e-15. These are apply costs only.
 library(Matrix)
 mode <- match.arg(commandArgs(TRUE)[1], c("factors", "explicit", "check"))
 ns <- 295L

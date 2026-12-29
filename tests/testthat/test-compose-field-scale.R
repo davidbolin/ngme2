@@ -131,3 +131,12 @@ test_that("partial ARMA masks survive scaling, sharing and a time factor", {
   expect_gt(Matrix::nnzero(native$dZ[[4]]), 0)
   expect_equal(Matrix::nnzero(native$dZ[[5]]), 0)
 })
+
+test_that("a refreshed free Matérn order matches the fitted coefficient", {
+  op <- field_scale(matern(1:5, alpha = 3, fix_alpha = FALSE), matrix(-2:2))
+  q <- op$theta_K
+  q[1] <- 0
+  updated <- ngme_refresh_operator(op, q)
+  expect_equal(updated$operator$alpha, op$param_trans[[1]](0))
+  expect_equal(as.matrix(updated$Z), as.matrix(op$update_Z(q)))
+})

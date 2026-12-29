@@ -683,6 +683,8 @@ OperatorFactory::create(const Rcpp::List &operator_in) {
     return std::make_shared<Generic>(operator_in);
   } else if (generic_type == "generic_ns") {
     return std::make_shared<generic_ns>(operator_in);
+  } else if (model_type == "field_scale") {
+    return std::make_shared<FieldScale>(operator_in);
   } else if (model_type == "tp") {
     return std::make_shared<Tensor_prod>(operator_in);
   } else if (model_type == "spacetime") {

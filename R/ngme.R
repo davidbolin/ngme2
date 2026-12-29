@@ -911,6 +911,10 @@ ngme_refresh_operator <- function(op, theta_K) {
   if (!is.null(idx)) {
     op$first <- ngme_refresh_operator(op$first, theta_K[idx$first])
     op$second <- ngme_refresh_operator(op$second, theta_K[idx$second])
+  } else if (op$model == "field_scale") {
+    p <- op$operator$n_theta_K
+    op$operator <- ngme_refresh_operator(op$operator, theta_K[seq_len(p)])
+    op$gamma <- unname(theta_K[p + seq_along(op$gamma)])
   }
   op$K <- ngme_child_K(op, theta_K)
   op$Z <- ngme_child_Z(op, theta_K)
@@ -936,7 +940,7 @@ update_ngme_est <- function(
       names(theta_K) <- ngme_replicate$models[[i]]$operator$param_name
     }
     op <- ngme_replicate$models[[i]]$operator
-    if (op$model %in% c("bv", "bv_matern", "tp") || !is.null(op$update_Z)) {
+    if (op$model %in% c("bv", "bv_matern", "tp", "field_scale") || !is.null(op$update_Z)) {
       op <- ngme_refresh_operator(op, theta_K)
     } else {
       op$theta_K <- theta_K

@@ -251,6 +251,25 @@ public:
   bool traces_ready() const { return trace_ready; }
 };
 
+class FieldScale : public Operator {
+  std::shared_ptr<Operator> child;
+  MatrixXd F;
+  bool scale_Z;
+  int p; // Number of parameters before gamma.
+  VectorXd multiplier(const VectorXd &theta) const;
+
+public:
+  FieldScale(const Rcpp::List &);
+  void build_KZ(const VectorXd &) override;
+  bool update_dKdZ(const VectorXd &) override;
+  bool compute_traces_structured(const VectorXd &, const UpdateOptions &) override;
+  std::vector<bool> get_fix_mask_K() const override {
+    auto mask = child->get_fix_mask_K();
+    mask.resize(n_theta_K, false);
+    return mask;
+  }
+};
+
 class Matern : public Operator {
 private:
   SparseMatrix<double, 0, int> G, C, Ci;

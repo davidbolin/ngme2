@@ -15,7 +15,7 @@ ngme_model_types <- function() {
         "iid", "re",
         "ar1", "ar", "arma", "var1",
         "rw1", "rw2",
-        "ou", "matern",
+        "ou", "matern", "field_scale",
         "tp",
         "bv", "bv_matern",
         "spacetime",

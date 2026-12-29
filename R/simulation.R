@@ -57,7 +57,8 @@ simulate.ngme_model <- function(
       e <- simulate_noise(noise$noise_type, h, mu, sigma, nu, seed + 3, noise$single_V)
     }
 
-    W <- as.numeric(Matrix::solve(model$operator$K, model$operator$Z %*% e))
+    # The sampler solves K w = e and observes A Z w. Z and K need not commute.
+    W <- as.numeric(model$operator$Z %*% Matrix::solve(model$operator$K, e))
 
     # Need to map W and V to data by A matrix!!!
     if (is.null(model$A)) {

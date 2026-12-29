@@ -336,6 +336,7 @@ private:
 
 public:
   Tensor_prod(const Rcpp::List &);
+  std::vector<bool> get_fix_mask_K() const override;
 
   void build_KZ(const VectorXd &) override;
   // Analytic derivatives from the Kronecker structure:
@@ -506,9 +507,11 @@ private:
   int n; // dim of K1 and K2 (same)
   bool share_param, fix_theta, use_c_param;
   double bv_theta;
+  double fixed_c1, fixed_c2;
 
 public:
   Bivar(const Rcpp::List &);
+  std::vector<bool> get_fix_mask_K() const override;
 
   void build_KZ(const VectorXd &) override;
 

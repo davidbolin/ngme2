@@ -15,5 +15,8 @@ tp(first, second)
 a list of specification of model
 }
 \description{
-Given 2 operator (first and second), build a tensor-product operator based on K = K_first x K_second (here x is Kronecker product)
+Build the Kronecker products of both operator matrices and output maps.
+Parameters of the first factor precede those of the second. With a
+temporal first factor and a bivariate second factor, locations vary
+fastest, followed by field and then time.
 }

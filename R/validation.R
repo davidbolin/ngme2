@@ -599,9 +599,8 @@ transplant_cv_hyperparameters <- function(new_obj, old_obj) {
           theta_new <- theta_old
         }
 
-        model_new$operator$theta_K <- theta_new
-        model_new$theta_K <- theta_new
-        model_new$operator$K <- model_new$operator$update_K(theta_new)
+        model_new$operator <- ngme_refresh_operator(model_new$operator, theta_new)
+        model_new$theta_K <- model_new$operator$theta_K
 
         model_new$noise <- transplant_noise_hyperparameters(model_new$noise, model_old$noise)
         rep_new$models[[j]] <- model_new

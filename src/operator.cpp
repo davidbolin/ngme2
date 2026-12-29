@@ -710,3 +710,37 @@ OperatorFactory::create(const Rcpp::List &operator_in) {
     throw std::runtime_error("Unknown model.");
   }
 };
+
+// Use the same rational approximation in R constructors and in the sampler.
+// The derivative option also lets small reference tests exercise composition
+// through the production factory without running an optimizer.
+// [[Rcpp::export]]
+Rcpp::List ngme_operator_matrices_cpp(const Rcpp::List &op,
+                                      const Eigen::VectorXd &theta_K,
+                                      bool derivatives = false) {
+  auto model = OperatorFactory::create(op);
+  const int p = model->get_n_theta_K();
+  if (theta_K.size() != p)
+    Rcpp::stop("theta_K has the wrong length for this operator.");
+  if (derivatives) {
+    UpdateOptions opts;
+    opts.compute_trace = false;
+    opts.compute_dK = opts.compute_dZ = true;
+    opts.fix_mask_thetaK = model->get_fix_mask_K();
+    model->update_all(theta_K, opts);
+  } else {
+    model->build_KZ(theta_K);
+  }
+  Rcpp::List out = Rcpp::List::create(Rcpp::Named("K") = model->getK(),
+                                      Rcpp::Named("Z") = model->getZ());
+  if (derivatives) {
+    Rcpp::List dK(p), dZ(p);
+    for (int j = 0; j < p; ++j) {
+      dK[j] = model->get_dK(j);
+      dZ[j] = model->get_dZ(j);
+    }
+    out["dK"] = dK;
+    out["dZ"] = dZ;
+  }
+  return out;
+}

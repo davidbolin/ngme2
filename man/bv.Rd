@@ -29,7 +29,12 @@ bv(
 
 \item{c2}{scaling factor for the second sub-model (default: 1)}
 
-\item{share_param}{TRUE if share the same parameter for 2 sub_models (of same type)}
+\item{share_param}{If TRUE, use one coefficient vector for both sub-models.
+Their parameter layouts and fixed coefficients must agree. The first
+sub-model in sorted name order supplies the initial free coefficients.
+Shared coefficients have the suffix \code{(shared)} in parameter names
+and receive a single prior. The amplitudes \code{c1} and \code{c2}
+remain separate.}
 
 \item{fix_theta}{TRUE if fix the theta of bv model}
 

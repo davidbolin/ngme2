@@ -242,9 +242,7 @@ ngme <- function(
               models[[j]]$theta_K <- op_new$theta_K
             }
 
-            op_new$K <- op_new$update_K(op_new$theta_K)
-
-            models[[j]]$operator <- op_new
+            models[[j]]$operator <- ngme_refresh_operator(op_new, op_new$theta_K)
           }
 
           stopifnot(
@@ -895,6 +893,31 @@ ngme_recode_chain_feff <- function(params, old, new) {
   params
 }
 
+# Recursively assign each child its local parameter names and current matrices.
+# The callbacks and fit extraction share the same index vectors, including ties.
+ngme_refresh_operator <- function(op, theta_K) {
+  stopifnot(length(theta_K) == op$n_theta_K)
+  if (length(op$param_name)) names(theta_K) <- op$param_name
+  idx <- op$child_indices
+  if (op$model == "bv") {
+    if (!op$fix_theta) op$bv_theta <- atan(theta_K[["theta"]])
+    if (op$use_c_param) {
+      op$c1 <- exp(theta_K[["c1"]])
+      op$c2 <- exp(theta_K[["c2"]])
+    }
+  } else if (op$model == "bv_matern") {
+    idx <- ngme_child_indices(op$first, op$second, 4L - isTRUE(op$fix_theta))
+  }
+  if (!is.null(idx)) {
+    op$first <- ngme_refresh_operator(op$first, theta_K[idx$first])
+    op$second <- ngme_refresh_operator(op$second, theta_K[idx$second])
+  }
+  op$K <- ngme_child_K(op, theta_K)
+  op$Z <- ngme_child_Z(op, theta_K)
+  op$theta_K <- theta_K
+  op
+}
+
 # use estimate result to update ngme object
 update_ngme_est <- function(
     ngme_replicate, est_output) {
@@ -912,11 +935,14 @@ update_ngme_est <- function(
     if ("param_name" %in% names(ngme_replicate$models[[i]]$operator)) {
       names(theta_K) <- ngme_replicate$models[[i]]$operator$param_name
     }
-    ngme_replicate$models[[i]]$operator$theta_K <-
-      ngme_replicate$models[[i]]$theta_K <- theta_K
-
-    # new_K <- ngme_replicate$models[[i]]$operator$update_K(theta_K)
-    # ngme_replicate$models[[i]]$operator$K <- ngme_as_sparse(new_K)
+    op <- ngme_replicate$models[[i]]$operator
+    if (op$model %in% c("bv", "bv_matern", "tp") || !is.null(op$update_Z)) {
+      op <- ngme_refresh_operator(op, theta_K)
+    } else {
+      op$theta_K <- theta_K
+    }
+    ngme_replicate$models[[i]]$operator <- op
+    ngme_replicate$models[[i]]$theta_K <- theta_K
 
     # update W and noise
     ngme_replicate$models[[i]]$W <- est_output$models[[i]]$W
@@ -924,49 +950,6 @@ update_ngme_est <- function(
       ngme_replicate$models[[i]]$noise,
       new_noise = est_output$models[[i]]
     )
-
-    # tedious special case
-    if (ngme_replicate$models[[i]]$model == "tp") {
-      n1 <- ngme_replicate$models[[i]]$operator$first$n_theta_K
-      n2 <- ngme_replicate$models[[i]]$operator$second$n_theta_K
-      ngme_replicate$models[[i]]$operator$first$theta_K <- ngme_replicate$models[[i]]$theta_K[1:n1]
-      ngme_replicate$models[[i]]$operator$second$theta_K <- ngme_replicate$models[[i]]$theta_K[(n1 + 1):(n1 + n2)]
-
-      # update output for tp-bv model
-      lat <- ngme_replicate$models[[i]]
-      if (lat$operator$second$model %in% c("bv", "bv2", "bv_matern")) {
-        bv <- lat$operator$second
-        # theta_K = (theta_K_tp_first, theta_K_bv)
-        # notice that theta_K_bv is already updated
-
-        # number of bv-specific parameters before sub-model params
-        n0 <- switch(bv$model,
-          "bv" = (if (!isTRUE(bv$fix_theta)) 1 else 0) + 1 + (if (isTRUE(bv$use_c_param)) 2 else 0),
-          "bv2" = 3,
-          "bv_matern" = 4 - isTRUE(bv$fix_theta),
-          0
-        )
-        n1 <- bv$first$n_theta_K
-        n2 <- bv$second$n_theta_K
-        bv$first$theta_K <- bv$theta_K[(n0 + 1):(n0 + n1)]
-        bv$second$theta_K <- bv$theta_K[(n0 + n1 + 1):(n0 + n1 + n2)]
-
-        ngme_replicate$models[[i]]$operator$second <- bv
-      }
-    }
-
-    if (ngme_replicate$models[[i]]$model %in% c("bv", "bv_matern")) {
-      n1 <- ngme_replicate$models[[i]]$operator$first$n_theta_K
-      n2 <- ngme_replicate$models[[i]]$operator$second$n_theta_K
-
-      n_param_bv <- if (ngme_replicate$models[[i]]$model == "bv") {
-        (if (!isTRUE(ngme_replicate$models[[i]]$operator$fix_theta)) 1 else 0) + 1 + (if (isTRUE(ngme_replicate$models[[i]]$operator$use_c_param)) 2 else 0)
-      } else {
-        4 - isTRUE(ngme_replicate$models[[i]]$operator$fix_theta)
-      }
-      ngme_replicate$models[[i]]$operator$first$theta_K <- ngme_replicate$models[[i]]$theta_K[(n_param_bv + 1):(n1 + n_param_bv)]
-      ngme_replicate$models[[i]]$operator$second$theta_K <- ngme_replicate$models[[i]]$theta_K[(n1 + n_param_bv + 1):(n1 + n2 + n_param_bv)]
-    }
   }
   ngme_replicate
 }

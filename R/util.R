@@ -1005,53 +1005,15 @@ ngme_build_A <- function(model, mesh, map, operator, group, group_levels = NULL)
     stopifnot("The map[[1]] of the tp model is not valid, out of range." = all(blk_group <= (mesh_t$range[2] + 1)))
 
     blk <- fmesher::fm_block(blk_group, n_block = mesh_t$n)
-    basis <- fmesher::fm_basis(mesh_s, loc = map[[2]])
-    A0 <- fmesher::fm_row_kron(Matrix::t(blk), basis)
-
-    if (model == "tp" && operator$second$model %in% c("bv", "bv_matern", "bv2")) {
-      # for tp-bv model
-      # check if group is valid
-      if (length(group) == 0) stop("Please provide the `group` argument.")
-      all(group %in% group_levels) || stop("The group is not valid.")
-      length(group) == length_map(map[[1]]) || stop("The length of group should be equal to the length of map.")
-      # tp bv model
-      # 1. expand A <- cbind(A, 0), double the column
-      # 2. move 2nd field to the 2nd half
-      # 3. re-order the 1st and 2nd
-      # e.g., (each field is of size 2)
-      # 1 2 3 4 5 6 7 8 to
-      # 1 2 5 6 3 4 7 8
-      A_expand <- cbind(
-        A0,
-        matrix(0, nrow = nrow(A0), ncol = ncol(A0))
-      )
-
-      # select row (of the 2nd field)
-      row_2nd_field <- group == group_levels[[2]]
-      half_1st <- 1:ncol(A0)
-      half_2nd <- 1:ncol(A0) + ncol(A0)
-
-      # Move the 2nd field to the right
-      A_expand[row_2nd_field, half_2nd] <-
-        A_expand[row_2nd_field, half_1st]
-
-      if (any(row_2nd_field)) {
-        A_expand[row_2nd_field, half_1st] <- 0
-      }
-
-      # Re-order to match K = K_t %x% K_bv (time-major, fields within time)
-      n_t <- operator$first$mesh$n
-      n_s <- operator$second$mesh$n
-      n_ts <- n_t * n_s
-      field1 <- matrix(seq_len(n_ts), nrow = n_s, ncol = n_t)
-      field2 <- field1 + n_ts
-      reorder_idx <- as.vector(rbind(field1, field2))
-
-      # return after re-order
-      return(ngme_as_sparse(A_expand[, reorder_idx]))
+    # K_t (x) K_bv is time-major, then field, then spatial vertex. Form
+    # the field rows first so no dense zero block or permutation is needed.
+    basis <- if (model == "tp" && operator$second$model %in% c("bv", "bv_matern", "bv2")) {
+      ngme_build_A(operator$second$model, mesh_s, map[[2]], operator$second,
+                   group, group_levels)
     } else {
-      return(ngme_as_sparse(A0))
+      fmesher::fm_basis(mesh_s, loc = map[[2]])
     }
+    return(ngme_as_sparse(fmesher::fm_row_kron(Matrix::t(blk), basis)))
   }
 
   # bivariate model (including VAR(1))
@@ -1061,7 +1023,13 @@ ngme_build_A <- function(model, mesh, map, operator, group, group_levels = NULL)
     all(group %in% group_levels) || stop("The group is not valid.")
     length(group) == length_map(map) || stop("The length of group should be equal to the length of map.")
 
-    blk_group <- as.integer(as.factor(group))
+    # Match by child name even if factor levels are reversed, or prediction
+    # asks for a single field. Preserve positional labels on older models.
+    if (length(operator$model_names) == 2L && all(group %in% operator$model_names)) {
+      group_levels <- operator$model_names
+    }
+    if (length(group_levels) != 2L) stop("A bivariate model requires two field levels.")
+    blk_group <- match(group, group_levels)
     blk <- fmesher::fm_block(blk_group, n_block = length(group_levels))
     basis <- fmesher::fm_basis(mesh, loc = map)
     A <- fmesher::fm_row_kron(Matrix::t(blk), basis)

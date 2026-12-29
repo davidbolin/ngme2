@@ -13,6 +13,42 @@ coerce_sub_model <- function(sub_model, mesh) {
   stop("Each sub-model must be an ngme_operator or ngme_operator_def.")
 }
 
+# Compare parameter coordinates, including fixed ARMA entries and nested
+# models. The design matrices may differ while their coefficients are tied.
+ngme_operator_layout <- function(op) {
+  fields <- c("model", "generic_type", "n_theta_K", "param_name", "trans",
+              "fix_rho", "fix_phi", "fix_alpha", "stationary", "fix_theta",
+              "use_c_param", "share_param", "param_map")
+  layout <- op[intersect(fields, names(op))]
+  if (op$model == "arma") {
+    layout$fixed <- op$theta_K[c(op$fix_rho, op$fix_phi)]
+  }
+  for (name in intersect(c("first", "second", "operator"), names(op))) {
+    layout[[name]] <- ngme_operator_layout(op[[name]])
+  }
+  layout
+}
+
+# Store the same indices for callbacks and fitted child extraction. seq_len()
+# also handles a parameter-free child, e.g. tp(iid(...), ...).
+ngme_child_indices <- function(first, second, offset = 0L, shared = FALSE) {
+  index1 <- offset + seq_len(first$n_theta_K)
+  index2 <- if (shared) index1 else offset + first$n_theta_K + seq_len(second$n_theta_K)
+  list(first = index1, second = index2)
+}
+
+ngme_child_K <- function(child, theta_K) {
+  # generic() uses local parameter names when evaluating its transforms.
+  local_names <- names(child$theta_K)
+  if (child$model == "generic" && length(theta_K)) local_names <- names(child$trans)
+  child$update_K(setNames(theta_K, local_names))
+}
+
+ngme_child_Z <- function(child, theta_K) {
+  if (is.null(child$update_Z)) return(child$Z)
+  child$update_Z(setNames(theta_K, names(child$theta_K)))
+}
+
 #' Ngme bivariate model specification
 #'
 #' Giving 2 sub_models, build a correlated bivariate operator based on K = D(theta, rho) %*% diag(c1*K_1, c2*K_2)
@@ -27,7 +63,12 @@ coerce_sub_model <- function(sub_model, mesh) {
 #' @param rho the parameter related to correlation
 #' @param c1 scaling factor for the first sub-model (default: 1)
 #' @param c2 scaling factor for the second sub-model (default: 1)
-#' @param share_param TRUE if share the same parameter for 2 sub_models (of same type)
+#' @param share_param If TRUE, use one coefficient vector for both sub-models.
+#'   Their parameter layouts and fixed coefficients must agree. The first
+#'   sub-model in sorted name order supplies the initial free coefficients.
+#'   Shared coefficients have the suffix \code{(shared)} in parameter names
+#'   and receive a single prior. The amplitudes \code{c1} and \code{c2}
+#'   remain separate.
 #' @param fix_theta TRUE if fix the theta of bv model
 #' @param use_c_param TRUE to estimate c1 and c2 as parameters, FALSE to fix them at specified values (default: FALSE)
 #'
@@ -56,7 +97,9 @@ bv <- function(
 
   stopifnot(
     "Please provide names for sub_models" = !is.null(model_names),
-    "Length of sub_models should be 2" = length(sub_models) == 2
+    "Length of sub_models should be 2" = length(sub_models) == 2,
+    "Sub-model names must be distinct and nonempty" =
+      length(model_names) == 2L && all(nzchar(model_names)) && !anyDuplicated(model_names)
   )
 
   # Inject mesh if sub_models are def
@@ -64,59 +107,50 @@ bv <- function(
   second <- coerce_sub_model(sub_models[[model_names[2]]], mesh)
 
   stopifnot(
-    "the theta should be in (-pi/2, pi/2)" = theta >= -pi / 2 & theta <= pi / 2
+    "the theta should be in (-pi/2, pi/2)" = theta >= -pi / 2 & theta <= pi / 2,
+    "bv() needs equally sized child operators" = nrow(first$K) == nrow(second$K),
+    "c1 and c2 must be finite and positive" =
+      length(c1) == 1L && length(c2) == 1L && all(is.finite(c(c1, c2))) && c1 > 0 && c2 > 0,
+    "share_param must be TRUE or FALSE" = isTRUE(share_param) || isFALSE(share_param)
   )
-  eta <- tan(theta)
+  if (share_param) {
+    if (!identical(ngme_operator_layout(first), ngme_operator_layout(second))) {
+      stop("bv(share_param = TRUE) requires compatible child parameter layouts and fixed coefficients.")
+    }
+    if (!identical(first$theta_K, second$theta_K)) {
+      second <- ngme_refresh_operator(second, first$theta_K)
+    }
+  }
 
-  theta_K <- c()
-  if (!fix_theta) theta_K <- c(theta_K, eta)
-  theta_K <- c(theta_K, rho)
-  if (use_c_param) theta_K <- c(theta_K, log(c1), log(c2))
-  theta_K <- c(theta_K, first$theta_K, second$theta_K)
-
-  # pass the theta_K to first and second
-  n_bv <- (if (!fix_theta) 1 else 0) + 1 + (if (use_c_param) 2 else 0)
-  first$theta_K <- theta_K[(n_bv + 1):(n_bv + first$n_theta_K)]
-  second$theta_K <- theta_K[(n_bv + first$n_theta_K + 1):length(theta_K)]
-
-  D <- build_D(theta, rho)
-  bigD <- kronecker(D, Matrix::Diagonal(nrow(first$K)))
-
-  # the range of theta is (-pi/4, pi/4), we expand it to (-pi/2, pi/2)
-  # so that the maximum can be reached in either direction
-  # in the end, we will NOT transform it back to (-pi/4, pi/4)
-  eta_to_theta <- function(eta) atan(eta)
+  prefix <- c(if (!fix_theta) tan(theta), rho, if (use_c_param) log(c(c1, c2)))
+  idx <- ngme_child_indices(first, second, length(prefix), share_param)
+  theta_K <- c(prefix, first$theta_K, if (!share_param) second$theta_K)
+  n_param <- length(theta_K)
+  param_name <- c(
+    if (!fix_theta) "theta", "rho", if (use_c_param) c("c1", "c2"),
+    if (first$n_theta_K) paste(first$param_name, if (share_param) "(shared)" else "(1st)"),
+    if (!share_param && second$n_theta_K) paste(second$param_name, "(2nd)")
+  )
+  names(theta_K) <- param_name
 
   update_K <- function(theta_K) {
-    idx <- 1
-    if (!fix_theta) {
-      eta <- theta_K[idx]
-      theta <- atan(eta)
-      idx <- idx + 1
-    } else {
-      theta <- 0 # fixed theta
-    }
-    rho <- theta_K[idx]
-    idx <- idx + 1
-
-    c1 <- 1
-    c2 <- 1
-    if (use_c_param) {
-      c1 <- exp(theta_K[idx])
-      c2 <- exp(theta_K[idx + 1])
-      idx <- idx + 2
-    }
-
-    D <- build_D(theta, rho)
+    if (length(theta_K) != n_param) stop("Incorrect bv parameter length.")
+    angle <- if (fix_theta) theta else atan(theta_K[1L])
+    rho_idx <- if (fix_theta) 1L else 2L
+    scales <- if (use_c_param) exp(theta_K[rho_idx + 1:2]) else c(c1, c2)
+    D <- build_D(angle, theta_K[rho_idx])
     bigD <- kronecker(D, Matrix::Diagonal(nrow(first$K)))
-
-    theta_K1 <- theta_K[idx:(idx + first$n_theta_K - 1)]
-    idx <- idx + first$n_theta_K
-    theta_K2 <- theta_K[idx:length(theta_K)]
-
-    first$K <- first$update_K(theta_K1)
-    second$K <- second$update_K(theta_K2)
-    bigD %*% Matrix::bdiag(c1 * first$K, c2 * second$K)
+    bigD %*% Matrix::bdiag(
+      scales[1L] * ngme_child_K(first, theta_K[idx$first]),
+      scales[2L] * ngme_child_K(second, theta_K[idx$second])
+    )
+  }
+  update_Z <- function(theta_K) {
+    if (length(theta_K) != n_param) stop("Incorrect bv parameter length.")
+    Matrix::bdiag(
+      ngme_child_Z(first, theta_K[idx$first]),
+      ngme_child_Z(second, theta_K[idx$second])
+    )
   }
 
   ngme_operator(
@@ -124,9 +158,12 @@ bv <- function(
     model = "bv",
     first = first,
     second = second,
+    child_indices = idx,
     theta_K = theta_K,
     update_K = update_K,
+    update_Z = update_Z,
     K = update_K(theta_K),
+    Z = Matrix::bdiag(first$Z, second$Z),
     h = c(first$h, second$h),
     symmetric = FALSE,
     zero_trace = FALSE,
@@ -135,19 +172,14 @@ bv <- function(
     fix_theta = fix_theta,
     bv_theta = theta,
     use_c_param = use_c_param,
-    param_name = c(
-      if (!fix_theta) "theta" else NULL,
-      "rho",
-      if (use_c_param) c("c1", "c2") else NULL,
-      if (!is.null(first$param_name)) paste(first$param_name, "(1st)") else NULL,
-      if (!is.null(second$param_name)) paste(second$param_name, "(2nd)") else NULL
-    ),
+    c1 = c1,
+    c2 = c2,
+    param_name = param_name,
     param_trans = c(
-      if (!fix_theta) list(eta_to_theta) else NULL,
-      list(identity),
-      if (use_c_param) list(exp, exp) else NULL,
+      if (!fix_theta) list(atan), list(identity),
+      if (use_c_param) list(exp, exp),
       first$param_trans,
-      second$param_trans
+      if (!share_param) second$param_trans
     )
   )
 }
@@ -155,7 +187,10 @@ bv <- function(
 
 #' ngme tensor-product model specification
 #'
-#' Given 2 operator (first and second), build a tensor-product operator based on K = K_first x K_second (here x is Kronecker product)
+#' Build the Kronecker products of both operator matrices and output maps.
+#' Parameters of the first factor precede those of the second. With a
+#' temporal first factor and a bivariate second factor, locations vary
+#' fastest, followed by field and then time.
 #'
 #' @param first ngme_operator, left side of kronecker model (usually a temporal or iid model)
 #' @param second ngme_operator, right side of kronecker model (ususally a temporal or spatial model)
@@ -171,23 +206,34 @@ tp <- function(
   )
 
   theta_K <- c(first$theta_K, second$theta_K)
-  stopifnot(length(theta_K) == first$n_theta_K + second$n_theta_K)
-
+  n_param <- first$n_theta_K + second$n_theta_K
+  stopifnot(length(theta_K) == n_param)
+  param_name <- make.unique(c(character(), first$param_name, second$param_name))
+  names(theta_K) <- param_name
+  idx <- ngme_child_indices(first, second)
   update_K <- function(theta_K) {
-    first$K %x% second$K
+    if (length(theta_K) != n_param) stop("Incorrect tp parameter length.")
+    ngme_child_K(first, theta_K[idx$first]) %x% ngme_child_K(second, theta_K[idx$second])
+  }
+  update_Z <- function(theta_K) {
+    if (length(theta_K) != n_param) stop("Incorrect tp parameter length.")
+    ngme_child_Z(first, theta_K[idx$first]) %x% ngme_child_Z(second, theta_K[idx$second])
   }
   ngme_operator(
     mesh = list(first$mesh, second$mesh),
     model = "tp",
     first = first,
     second = second,
+    child_indices = idx,
     theta_K = theta_K,
     update_K = update_K,
+    update_Z = update_Z,
     K = first$K %x% second$K,
+    Z = first$Z %x% second$Z,
     h = first$h %x% second$h,
     symmetric = first$symmetric & second$symmetric,
     zero_trace = first$zero_trace & second$zero_trace,
-    param_name = c(first$param_name, second$param_name),
+    param_name = param_name,
     param_trans = c(first$param_trans, second$param_trans)
   )
 }
@@ -258,6 +304,12 @@ bv_matern <- function(
   first <- coerce_sub_model(sub_models[[model_names[1]]], mesh)
   second <- coerce_sub_model(sub_models[[model_names[2]]], mesh)
 
+  for (child in list(first, second)) {
+    if (child$model != "matern" || !isTRUE(child$fix_alpha) || !child$alpha %in% c(2, 4)) {
+      stop("bv_matern() requires Matern children with alpha fixed to 2 or 4. Use bv() for fractional operators.")
+    }
+  }
+
   eta <- tan(theta)
   if (!fix_theta) {
     theta_K <- c(
@@ -289,8 +341,8 @@ bv_matern <- function(
 
     alpha1 <- first$alpha
     alpha2 <- second$alpha
-    kappa1 <- exp(first$theta_K)
-    kappa2 <- exp(second$theta_K)
+    kappa1 <- exp(theta_K1)
+    kappa2 <- exp(theta_K2)
 
     nu1 <- alpha1 - d / 2
     nu2 <- alpha2 - d / 2

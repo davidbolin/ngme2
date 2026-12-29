@@ -6,6 +6,7 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #define COMPLEX R_COMPLEX
@@ -555,8 +556,8 @@ private:
   // Position combinations for matrix operations
   vector<vector<int>> position;
 
-  // Parameter mappings
-  std::map<string, vector<int>> param_map;
+  // position indexes parameters in declaration order, not alphabetical order.
+  vector<std::pair<string, vector<int>>> param_map;
 
   // Parameter transformations
   std::map<string, string> trans_map;

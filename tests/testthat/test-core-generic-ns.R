@@ -25,6 +25,60 @@ test_that("generic_ns basic functionality works", {
   expect_equal(model$h, rep(1, n))
 })
 
+test_that("generic_ns checks products for symmetry across parameter updates", {
+  build <- function(position, basis = matrix(-1:1)) {
+    generic_ns(
+      theta_K = list(gamma = 0), B_theta_K = list(gamma = basis),
+      trans = list(gamma = "exp"), matrices = list(diag(3) + 1),
+      position = position, h = rep(1, 3)
+    )
+  }
+  op <- build(list(c(2, 1)))
+  expect_true(Matrix::isSymmetric(op$K))
+  expect_false(Matrix::isSymmetric(op$update_K_func(0.1)))
+  expect_false(op$symmetric)
+  expect_true(build(list(c(2, 1)), matrix(1, 3))$symmetric)
+  expect_true(build(list(c(1, 2, 1)))$symmetric)
+  expect_true(build(list(c(2, 1), c(1, 2)))$symmetric)
+  expect_false(build(list(c(2, 1), c(2, 1), c(1, 2)))$symmetric)
+})
+
+test_that("generic_ns dense field scaling stays finite in replicated Adam fits", {
+  # At gamma = 0, K0 diag(exp(-F gamma)) is symmetric. On the second
+  # iteration a symmetric factorization used to produce NaN in tr(K^-1 dK).
+  n <- 4L
+  x <- c(-1, -0.5, 0.5, 1)
+  F <- cbind(x, x^2 - mean(x^2))
+  K0 <- matrix(1, n, n) + diag(1e-3, n)
+  op <- generic_ns(
+    theta_K = list(gamma = c(0, 0)), B_theta_K = list(gamma = -F),
+    trans = list(gamma = "exp"), matrices = list(K0),
+    position = list(c(2, 1)), h = rep(1, n), mesh = seq_len(n)
+  )
+  d <- data.frame(
+    y = sin(seq_len(22 * n)), id = rep(seq_len(n), 22),
+    repl = rep(seq_len(22), each = n)
+  )
+  run <- function(op, nz, strategy) {
+    fit <- ngme(
+      y ~ 0 + f(id, model = op, noise = nz), data = d, replicate = d$repl,
+      family = noise_normal(sigma = 0.001, fix_theta_sigma = TRUE),
+      control_ngme = control_ngme(n_gibbs_samples = 1, post_burnin = 1, n_post_samples = 2),
+      control_opt = control_opt(
+        seed = 19, burnin = 2, iterations = 20, optimizer = adam(),
+        n_parallel_chain = 1, max_num_threads = 1, polish_iterations = 0,
+        sampling_strategy = strategy, solver_backend = "cholmod",
+        warn_no_convergence = FALSE
+      )
+    )
+    attr(fit, "chain_params")
+  }
+  for (params in list(run(op, noise_nig(), "ws"), run(op, noise_normal(), "all"))) {
+    expect_true(length(params) > 0 && all(is.finite(params)))
+    expect_true(any(params[1, 1:2] != 0))
+  }
+})
+
 test_that("generic_ns with parameter transformations works", {
   n <- 5
   A <- matrix(1, n, n)
@@ -588,4 +642,17 @@ test_that("Simulation and fitting", {
   traceplot(fit)
   fit
   model
+})
+
+test_that("generic_ns positions preserve declaration order inside a tensor product", {
+  S <- generic_ns(
+    theta_K = list(z = 0.3, a = 0.7), matrices = list(diag(3), 2 * diag(3)),
+    position = list(c(1, 3), c(2, 4)), h = rep(1, 3), mesh = 1:3
+  )
+  op <- tp(iid(1:2), S)
+  q <- c(0.4, 0.8)
+  native <- ngme_operator_matrices_cpp(op, q, TRUE)
+  expect_equal(as.matrix(native$K), as.matrix(op$update_K(q)))
+  expect_equal(as.matrix(native$dK[[1]]), diag(6), tolerance = 1e-8)
+  expect_equal(as.matrix(native$dK[[2]]), 2 * diag(6), tolerance = 1e-8)
 })

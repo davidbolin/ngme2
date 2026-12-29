@@ -44,6 +44,24 @@ test_that("K stays lower triangular and its trace is analytic (-rho/2)", {
   }
 })
 
+test_that("field covariance uses the fitted AR coefficient and driving SD", {
+  d <- data.frame(y = sin(1:8), time = 1:8)
+  fit <- ngme(
+    y ~ 0 + f(time, model = ar1(1:8, rho = 0.2),
+              noise = noise_normal(sigma = 2, fix_theta_sigma = TRUE)),
+    data = d, family = noise_normal(sigma = 0.2, fix_theta_sigma = TRUE),
+    control_opt = control_opt(
+      seed = 19, iterations = 4, burnin = 2, optimizer = adam(0.005),
+      max_num_threads = 1, n_parallel_chain = 1, polish_iterations = 0,
+      warn_no_convergence = FALSE, verbose = FALSE
+    )
+  )
+  rho <- tanh(fit$replicates[[1]]$models[[1]]$theta_K[[1]] / 2)
+  expected <- 4 * rho^abs(outer(d$time, d$time, "-")) / (1 - rho^2)
+  expect_equal(as.matrix(ngme_cov_matrix(fit, 1)), expected, tolerance = 1e-10)
+  expect_equal(as.matrix(ngme_cov_matrix(fit)), expected, tolerance = 1e-10)
+})
+
 test_that("an ar1 fit is invariant to the Hutchinson probe count", {
   skip_on_cran()
   # The *operator* trace is taken analytically, so n_trace_iter cannot move the

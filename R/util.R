@@ -954,6 +954,11 @@ ngme_cov_matrix <- function(
   covariance <- function(i) {
     model <- block$models[[i]]
     op <- model$operator
+    # Simple operators with a constant output map store only the fitted
+    # coefficients during extraction. Their cached K may still be the start.
+    if (is.null(op$update_Z) && is.function(op$update_K) && op$n_theta_K > 0L) {
+      op$K <- ngme_child_K(op, op$theta_K)
+    }
     H <- if (model_name == "data") model$A %*% op$Z else op$Z
     sigma <- exp(as.numeric(model$noise$B_sigma %*% model$noise$theta_sigma))
     sd <- sigma * sqrt(V[idx_range(block, i)])

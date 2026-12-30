@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -777,18 +778,40 @@ void BlockModel::set_parameter_and_update(const VectorXd &Theta,
 }
 
 // --------- Fiexed effects and Measurement Error ---------------
-VectorXd BlockModel::grad_beta() {
-  // Measurement precision: 1/(sigma^2 V), or Q_eps when correlated -- the same
-  // weighting the W sampler and the field score s_full use.
-  VectorXd residual = get_residual(rao_blackwell); // + X * beta;
-  VectorXd grads;
-  if (!corr_measure) {
-    VectorXd noise_inv_SV =
-        noise_sigma.array().pow(-2).matrix().cwiseQuotient(noise_V);
-    grads = X.transpose() * (noise_inv_SV.asDiagonal() * residual);
-  } else {
-    grads = X.transpose() * (Q_eps * residual);
+// With nearly exact observations, subtracting AZ * E[W|Y,V] and then
+// multiplying by the measurement precision D can lose the entire score.
+// The conditional mean w solves
+//   (AZ)' D residual = (Q + jitter I) w - K' diag(1/SV) mean.
+// A column of AZ loading just one observation isolates its score. This
+// includes selection matrices with gaps. Never use a shared column to
+// infer an individual residual (e.g. repeated observations at one time).
+void BlockModel::stabilize_rb_residual(VectorXd &residual,
+                                       const VectorXd &precision) const {
+  const auto &AZ = get_AZ();
+  VectorXd latent_score;
+  const double tol = std::sqrt(std::numeric_limits<double>::epsilon());
+  for (int j = 0; j < AZ.outerSize(); ++j) {
+    SparseMatrix<double>::InnerIterator it(AZ, j);
+    if (!it)
+      continue;
+    const int i = it.row();
+    const double a = it.value();
+    if (++it || a == 0.0)
+      continue;
+    // Switch only when direct subtraction risks losing half the digits.
+    if (tol * precision(i) * a * a <= Q.coeff(j, j) + qq_jitter_)
+      continue;
+    if (latent_score.size() == 0) {
+      const VectorXd w = get_cond_W();
+      latent_score = Q * w + qq_jitter_ * w -
+                     K.transpose() * getMean().cwiseQuotient(getSV());
+    }
+    residual(i) = (latent_score(j) / a) / precision(i);
   }
+}
+
+VectorXd BlockModel::grad_beta(const VectorXd &score) {
+  VectorXd grads = X.transpose() * score;
 
   for (int l = 0; l < n_feff; ++l) {
     grads(l) += coefficient_prior_weight *
@@ -801,9 +824,8 @@ VectorXd BlockModel::grad_beta() {
   return grads;
 }
 
-VectorXd BlockModel::grad_theta_mu() {
+VectorXd BlockModel::grad_theta_mu(const VectorXd &residual) {
   VectorXd noise_SV = noise_V.cwiseProduct(noise_sigma.array().pow(2).matrix());
-  VectorXd residual = get_residual(rao_blackwell);
   VectorXd grad = VectorXd::Zero(n_theta_mu);
   for (int l = 0; l < n_theta_mu; l++) {
     grad(l) = (noise_V - VectorXd::Ones(n_obs))
@@ -815,11 +837,10 @@ VectorXd BlockModel::grad_theta_mu() {
   return grad;
 }
 
-VectorXd BlockModel::grad_theta_sigma() {
+VectorXd BlockModel::grad_theta_sigma(const VectorXd &residual) {
   VectorXd grad = VectorXd::Zero(n_theta_sigma);
   VectorXd noise_SV = noise_sigma.array().pow(2).matrix().cwiseProduct(noise_V);
 
-  VectorXd residual = get_residual(rao_blackwell);
   VectorXd vsq = (residual).array().pow(2).matrix().cwiseQuotient(noise_SV);
   VectorXd tmp1 = vsq - VectorXd::Ones(n_obs);
   VectorXd full_grad = B_sigma.transpose() * tmp1; // dℓ/dθ for generic case
@@ -942,13 +963,13 @@ VectorXd BlockModel::get_theta_merr() const {
   return theta_merr;
 }
 
-VectorXd BlockModel::grad_theta_merr() {
+VectorXd BlockModel::grad_theta_merr(const VectorXd &residual) {
   VectorXd grad = VectorXd::Zero(n_merr);
 
   if (!fix_flag[block_fix_theta_mu])
-    grad.segment(0, n_theta_mu) = grad_theta_mu();
+    grad.segment(0, n_theta_mu) = grad_theta_mu(residual);
   if (!fix_flag[block_fix_theta_sigma])
-    grad.segment(n_theta_mu, n_theta_sigma) = grad_theta_sigma();
+    grad.segment(n_theta_mu, n_theta_sigma) = grad_theta_sigma(residual);
   if (!fix_flag[block_fix_theta_nu]) {
     grad.segment(n_theta_mu + n_theta_sigma, n_theta_nu) =
         -NoiseUtil::grad_theta_nu(family, B_nu, noise_nu, noise_V, noise_prevV,
@@ -1288,25 +1309,21 @@ void BlockModel::compute_grad_and_hessian(bool with_precond, double eps) {
       }
     }
 
-    // Build observation score s = A^T D r for Z-chain
+    // Share the same residual and precision-weighted score across the
+    // fixed effects, measurement parameters and latent Z derivatives.
     auto t_bs = std::chrono::steady_clock::now();
-    VectorXd s_full;
+    VectorXd residual, score, s_full;
     { ngme_timing::Scope _ps(ngme_timing::grad_score_us());
-    if (!corr_measure) {
-      VectorXd residual = get_residual(use_condW);
-      VectorXd inv_noise_SV =
-          noise_sigma.array().pow(-2).matrix().cwiseQuotient(noise_V);
-      // Parenthesised for the same reason as M in sampleW_VY: left-to-right
-      // grouping would build a scaled transpose of the sparse A (n_obs x W)
-      // before touching the vector. Scaling the vector first leaves one
-      // sparse-transpose-times-vector.
-      s_full = A.transpose() * (inv_noise_SV.asDiagonal() * residual);
-    } else {
-      VectorXd residual = get_residual(use_condW);
-      // Likewise: (A^T * Q_eps) is a sparse-sparse product, where
-      // A^T * (Q_eps * residual) is a matrix-vector product twice.
-      s_full = A.transpose() * (Q_eps * residual);
-    }
+      residual = get_residual(use_condW);
+      if (!corr_measure) {
+        const VectorXd precision = meas_prec();
+        if (use_condW && n_latent > 0)
+          stabilize_rb_residual(residual, precision);
+        score = precision.cwiseProduct(residual);
+      } else {
+        score = Q_eps * residual;
+      }
+      s_full = A.transpose() * score;
     }
     t_build_s_ms += std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - t_bs)
@@ -1360,7 +1377,7 @@ void BlockModel::compute_grad_and_hessian(bool with_precond, double eps) {
       pos += theta_len;
       woff2 += L->get_W_size();
     }
-    VectorXd noise_g = grad_theta_merr();
+    VectorXd noise_g = grad_theta_merr(residual);
     // Standardised NIG coordinates for the measurement noise: chain rule on
     // the complete native gradient, grad_t = J^T grad_native.
     if (int mode = merr_nig_mode()) {
@@ -1371,7 +1388,7 @@ void BlockModel::compute_grad_and_hessian(bool with_precond, double eps) {
     current_grad.segment(n_la_params, n_merr) = noise_g;
     noise_grad.head(n_merr) += noise_g;
     if (!fix_flag[block_fix_beta]) {
-      VectorXd beta_g = grad_beta();
+      VectorXd beta_g = grad_beta(score);
       current_grad.segment(n_la_params + n_merr, n_feff) = beta_g;
       noise_grad.tail(n_feff) += beta_g;
     }
@@ -1601,7 +1618,7 @@ void BlockModel::compute_grad_and_hessian(bool with_precond, double eps) {
         // Complete-data Hessian and mu-sigma cross: Gaussian measurement noise
         // under precond_meas_sigma "auto" or "complete", and correlated noise.
         // e = residual = Y - mu' (V-1) - A Z W - X beta
-        VectorXd e = get_residual(use_condW);
+        const VectorXd &e = residual;
         // H_sigma = -2 B_sigma^T diag(e^2 / (sigma^2 V)) B_sigma
         VectorXd wsig =
             2.0 *
@@ -1656,7 +1673,7 @@ void BlockModel::compute_grad_and_hessian(bool with_precond, double eps) {
       // zero under the Fisher information, so only with the complete-data block.
       if (!fisher_sigma && n_theta_sigma > 0 && n_feff > 0 &&
           !fix_flag[block_fix_theta_sigma] && !fix_flag[block_fix_beta]) {
-        VectorXd e_sb = get_residual(use_condW);
+        const VectorXd &e_sb = residual;
         VectorXd wsb =
             2.0 *
             e_sb.cwiseQuotient(
@@ -2691,12 +2708,11 @@ void BlockModel::update_QQ() {
           }
         }
       } } }
+  qq_jitter_ = 0.0;
   if (robust) {
     QQ = 0.5 * (QQ + SparseMatrix<double>(QQ.transpose()));
-    // double mean_diag = QQ.diagonal().mean();
-    // double jitter = std::max(1e-8, 1e-3 * mean_diag);
-    double jitter = 1e-8;
-    QQ.diagonal().array() += jitter;
+    qq_jitter_ = 1e-8;
+    QQ.diagonal().array() += qq_jitter_;
   }
   // Pack, re-run the symbolic phase if the pattern moved, and factorize.
   // Storage must be packed before the pattern can be compared (and before the
@@ -2741,6 +2757,7 @@ void BlockModel::update_QQ() {
     const double target = scale * QQ_JITTER_BASE * pow(10.0, attempt);
     SparseMatrix<double> jittered = QQ + (target - applied) * Id;
     QQ.swap(jittered);
+    qq_jitter_ += target - applied;
     applied = target;
     QQ_valid = factorize();
   }

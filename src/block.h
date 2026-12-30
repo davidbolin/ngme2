@@ -462,6 +462,8 @@ public:
   int suggest_trace_N_cost();
   // Refresh the smoothed per-parameter probe variances both rules read.
   void update_probe_var_stats();
+  void select_qq_trace();
+  bool tensor_observation_trace(bool shared_seed);
   double qq_trace(const Eigen::SparseMatrix<double, 0, int> &T, double &probe_var);
   // tr(QQ^-1 A^T diag(d) B). Same quantity as qq_trace() on the assembled
   // triple product, but it hands the three factors to the probe estimator

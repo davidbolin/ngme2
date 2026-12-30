@@ -25,7 +25,6 @@ output_score <- function(op, A, y, seed, budget,
 }
 
 test_that("fractional output scores are stable for observations in the FEM eigenbasis", {
-  skip_if_not_installed("rSPDE")
   n <- 14L
   op <- matern(seq_len(n), alpha = 3, kappa = 1.1, rational_order = 2)
   # These observations diagonalize the rational output map. With tiny
@@ -41,8 +40,6 @@ test_that("fractional output scores are stable for observations in the FEM eigen
 })
 
 test_that("row scale scores match the marginal likelihood with partial observations", {
-  skip_if_not_installed("rSPDE")
-  skip_if_not("field_scale" %in% getNamespaceExports("ngme2"), "needs field_scale")
   n <- 14L
   x <- seq_len(n)
   F <- cbind(seq(-1, 1, length.out = n), sin(x) - mean(sin(x)))

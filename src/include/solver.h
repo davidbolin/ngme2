@@ -867,6 +867,14 @@ public:
     return p > 0 ? p * probe_min_reps_ : 0;
   }
   bool probing_active() const { return probing_; }
+  // Resolve the lazy colour selection without generating latent probes.
+  bool uses_plain_probes() {
+    if (N_budget_ <= 0 || N_budget_ >= n)
+      return false;
+    if (probe_config_stale_)
+      configure_probing();
+    return !probing_;
+  }
   int probe_colours() const { return n_colours_; }
   int probe_dist() const { return probe_dist_; }
   int probe_reps() const { return probe_reps_; }

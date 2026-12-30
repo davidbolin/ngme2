@@ -296,6 +296,11 @@ public:
     MatrixXd preconditioner() const;
 
     /*  3 Operator component   */
+    const Tensor_prod* tensor_operator() const {
+        return dynamic_cast<const Tensor_prod*>(ope.get());
+    }
+    double operator_trace(int j) const { return trace[j]; }
+
     const SparseMatrix<double, 0, int>& getK()  {
         return ope->getK();
     }

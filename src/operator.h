@@ -353,6 +353,7 @@ public:
   bool update_d2Kd2Z(const VectorXd &) override;
   bool compute_traces_structured(const VectorXd &,
                                  const UpdateOptions &) override;
+  bool solve_transpose(const MatrixXd &rhs, MatrixXd &out) const;
 };
 
 class Spacetime : public Operator {

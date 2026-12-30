@@ -2144,7 +2144,7 @@ void BlockModel::setup_qq_probing() {
 
 // Selected inversion is exact and, for a low-fill factor, cheaper than even a
 // handful of probes. The fill ratio is the operational test and is decided once per fit.
-double BlockModel::qq_trace(const SparseMatrix<double> &T, double &probe_var) {
+void BlockModel::select_qq_trace() {
   if (selinv_state_ < 0) {
     // Decided once per fit. Take the free lower bound on the fill first
     double fr = chol_QQ.fill_lower_bound();
@@ -2166,6 +2166,10 @@ double BlockModel::qq_trace(const SparseMatrix<double> &T, double &probe_var) {
     if (selinv_state_ == 0)
       chol_QQ.disable_selinv();
   }
+}
+
+double BlockModel::qq_trace(const SparseMatrix<double> &T, double &probe_var) {
+  select_qq_trace();
   if (selinv_state_ == 1) {
     double v = 0.0;
     if (chol_QQ.selinv_trace(T, v)) {
@@ -2179,6 +2183,82 @@ double BlockModel::qq_trace(const SparseMatrix<double> &T, double &probe_var) {
   probe_var = probe_var_of(chol_QQ);
   report_probing();
   return v;
+}
+
+// H = sqrt(D) A Z and P = K' diag(1/SV) K + H' H. Combine the operator
+// log determinant with both conditional traces before probing:
+//   tr(K^-1 dK) - tr(dK' diag(1/SV) K P^-1) - tr(dH P^-1 H')
+//     = tr((H K^-1 dK - dH) P^-1 H').
+// The two solves below are shared across parameters. This avoids probing
+// large latent-space terms separately when only their difference matters.
+bool BlockModel::tensor_observation_trace(bool shared_seed) {
+  if (n_latent != 1 || corr_measure || n_theta_sigma || n_obs <= 0 ||
+      n_obs >= W_sizes || V_sizes != W_sizes)
+    return false;
+  auto &latent = *latents.front();
+  const auto *tp = latent.tensor_operator();
+  const int nk = latent.get_n_theta_K();
+  if (!tp || !nk || latent.get_n_theta_sigma())
+    return false;
+  const auto fixed = latent.fixed_K_mask();
+  if (std::find(fixed.begin(), fixed.end(), true) != fixed.end())
+    return false;
+
+  select_qq_trace();
+  if (selinv_state_ != 0 || !chol_QQ.uses_plain_probes())
+    return false;
+
+  // Stage the seed until both factors have passed the solve checks. The
+  // first pass uses a seed per dK, subsequent passes share one K*QU batch.
+  auto next = rng;
+  next.discard(shared_seed ? 1 : nk);
+  std::mt19937 gen(next());
+  const int count = std::min(n_obs, chol_QQ.get_N_iter());
+  const bool exact = count == n_obs;
+  MatrixXd probes(n_obs, count);
+  if (exact) {
+    probes.setIdentity();
+  } else {
+    std::bernoulli_distribution sign;
+    for (int j = 0; j < count; ++j)
+      for (int r = 0; r < n_obs; ++r)
+        probes(r, j) = sign(gen) ? 1.0 : -1.0;
+  }
+  MatrixXd left = latent.getA().transpose() *
+                  (meas_prec().cwiseSqrt().asDiagonal() * probes);
+  MatrixXd rhs = latent.getZ().transpose() * left;
+  MatrixXd adjoint;
+  if (!tp->solve_transpose(rhs, adjoint))
+    return false;
+  MatrixXd right;
+  {
+    ngme_timing::Scope timer(ngme_timing::rb_qu_solve_us());
+    right = chol_QQ.solve(rhs);
+  }
+  ngme_counters::add(ngme_counters::probe_solves, count);
+
+  VectorXd correction(nk), variance = VectorXd::Zero(nk);
+  int nz = 0;
+  for (int j = 0; j < nk; ++j) {
+    VectorXd draws =
+        adjoint.cwiseProduct(latent.get_dK(j) * right).colwise().sum().transpose();
+    const auto &dz = latent.get_dZ(j);
+    if (dz.nonZeros()) {
+      ++nz;
+      draws -= left.cwiseProduct(dz * right).colwise().sum().transpose();
+    }
+    // Latent already includes its own operator trace in the gradient.
+    const double value = exact ? draws.sum() : draws.mean();
+    correction[j] = value - latent.operator_trace(j);
+    if (!exact && count > 1)
+      variance[j] = (draws.array() - value).square().sum() / (count - 1);
+  }
+  // The regular path consumes one seed per nonzero dZ, or nk if all vanish.
+  next.discard((nz ? nz : nk) - 1);
+  rng = next;
+  rb_trace_K_latent[0] = std::move(correction);
+  rb_probe_var_K_latent[0] = std::move(variance);
+  return true;
 }
 
 void BlockModel::report_probing() {
@@ -2248,6 +2328,10 @@ void BlockModel::compute_rb_trace() {
   rb_probe_var_K_latent.resize(n_latent);
   rb_probe_var_sigma_latent.resize(n_latent);
 
+  const bool shared_seed = selinv_state_ == 0;
+  if (tensor_observation_trace(shared_seed))
+    return;
+
   for (int i = 0; i < n_latent; i++) {
     VectorXd rb_trace_K(latents[i]->get_n_theta_K());
     VectorXd rb_trace_sigma(latents[i]->get_n_theta_sigma());
@@ -2260,7 +2344,7 @@ void BlockModel::compute_rb_trace() {
     // probe path: the selected inverse wants the assembled product.
     Eigen::MatrixXd KQU;
     bool have_KQU = false;
-    if (selinv_state_ == 0) {
+    if (shared_seed) {
       KQU = chol_QQ.trace_factored_rhs(K, rng());
       have_KQU = true;
     }

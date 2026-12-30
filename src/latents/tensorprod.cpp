@@ -21,6 +21,39 @@
 static constexpr double kStabCut = 1e-8;
 static constexpr double kStabSafe = 1e-6;
 
+// (K1 x K2)' vec(X) = vec(K2' X K1). Factor the two smaller transposes
+// once per batch, without factoring the full product or inverting either K.
+bool Tensor_prod::solve_transpose(const MatrixXd &rhs, MatrixXd &out) const {
+  const auto &a = first->getK();
+  const auto &b = second->getK();
+  const int m = a.rows(), n = b.rows();
+  if (!m || !n || m != a.cols() || n != b.cols() || rhs.rows() != m * n)
+    return false;
+
+  Eigen::SparseLU<SparseMatrix<double>> lu;
+  lu.compute(SparseMatrix<double>(b.transpose()));
+  if (lu.info() != Eigen::Success)
+    return false;
+  const int r = rhs.cols();
+  MatrixXd y = lu.solve(Eigen::Map<const MatrixXd>(rhs.data(), n, m * r));
+  MatrixXd z(m, n * r);
+  for (int j = 0; j < r; ++j)
+    z.middleCols(j * n, n) = y.middleCols(j * m, m).transpose();
+
+  lu.compute(SparseMatrix<double>(a.transpose()));
+  if (lu.info() != Eigen::Success)
+    return false;
+  y = lu.solve(z);
+  out.resize(rhs.rows(), r);
+  for (int j = 0; j < r; ++j)
+    Eigen::Map<MatrixXd>(out.col(j).data(), n, m) =
+        y.middleCols(j * n, n).transpose();
+
+  // Intrinsic or ill-conditioned factors must keep the precision-based path.
+  return out.allFinite() &&
+         (K.transpose() * out - rhs).norm() <= 1e-8 * rhs.norm();
+}
+
 // tensor product for the C G class
 Tensor_prod::Tensor_prod(const Rcpp::List &operator_list)
     : Operator(operator_list),

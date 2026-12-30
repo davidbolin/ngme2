@@ -2252,6 +2252,49 @@ double BlockModel::qq_trace_factored(const SparseMatrix<double> &A,
   return v;
 }
 
+namespace {
+// For H = sqrt(D) A Z, cyclically permute the output trace to
+// tr(dH QQ^{-1} H'). In particular, dH = F H for an observed row
+// scale, and H QQ^{-1} H' approaches I for well-observed data. Sign
+// probes integrate the diagonal exactly even if Z is poorly conditioned.
+// Share the solve across all output derivatives in this Gibbs pass.
+struct ObservationTrace {
+  MatrixXd left, right;
+  bool exact{false};
+
+  void prepare(const SparseMatrix<double> &A, const SparseMatrix<double> &Z,
+               const VectorXd &precision, sparse_llt_solver &solver,
+               unsigned int seed) {
+    const int n = A.rows();
+    const int count = std::min(n, solver.get_N_iter());
+    exact = count == n;
+    MatrixXd probes(n, count);
+    if (exact) {
+      probes.setIdentity();
+    } else {
+      std::mt19937 gen(seed);
+      std::bernoulli_distribution sign;
+      for (int j = 0; j < count; ++j)
+        for (int r = 0; r < n; ++r)
+          probes(r, j) = sign(gen) ? 1.0 : -1.0;
+    }
+    left = A.transpose() * (precision.cwiseSqrt().asDiagonal() * probes);
+    MatrixXd rhs = Z.transpose() * left;
+    right = solver.solve(rhs);
+  }
+
+  double trace(const SparseMatrix<double> &dZ, double &probe_var) const {
+    const VectorXd draws =
+        (left.cwiseProduct(dZ * right)).colwise().sum().transpose();
+    const double mean = draws.mean();
+    probe_var = !exact && draws.size() > 1
+                    ? (draws.array() - mean).square().sum() / (draws.size() - 1)
+                    : 0.0;
+    return exact ? draws.sum() : mean;
+  }
+};
+} // namespace
+
 void BlockModel::compute_rb_trace() {
   if (debug)
     ngme_io::out() << "start compute trace" << std::endl;
@@ -2340,9 +2383,15 @@ void BlockModel::compute_rb_trace() {
       any_dZ = dZ_j.rows() > 0 && dZ_j.cols() > 0 && dZ_j.nonZeros() > 0;
     }
 
-    // Precompute A_i^T D A_i once per latent -- and only if it will be used.
+    // Retain exact and graph-coloured traces, and the existing route for
+    // correlated measurements, multiple latents and tall observation maps.
+    const bool use_observation_trace =
+        any_dZ && n_latent == 1 && !corr_measure && n_obs > 0 &&
+        n_obs <= W_sizes && selinv_state_ == 0 && chol_QQ.get_N_iter() > 0 &&
+        !chol_QQ.probing_active() && !chol_QQ.is_exact_trace();
+    ObservationTrace output;
     SparseMatrix<double> ADA_i;
-    if (any_dZ) {
+    if (any_dZ && !use_observation_trace) {
       const auto &Ai = latents[i]->getA();
       if (!corr_measure) {
         // D = diag(1 / (sigma^2 V))
@@ -2375,6 +2424,17 @@ void BlockModel::compute_rb_trace() {
           (!keep_zero_dZ && dZ_j.nonZeros() == 0))
         continue; // Z does not move with this parameter: the trace is zero
       const auto &Zi = latents[i]->getZ();
+      if (use_observation_trace) {
+        // qq_trace consumes one block seed per derivative. Keep the same
+        // stream position for subsequent latent and measurement draws.
+        const auto seed = rng();
+        if (output.left.size() == 0)
+          output.prepare(latents[i]->getA(), Zi, meas_prec(), chol_QQ, seed);
+        double pvj = 0.0;
+        rb_trace_K[j] -= output.trace(dZ_j, pvj);
+        pv_K[j] += pvj;
+        continue;
+      }
       // Local block in latent i's W-space
       SparseMatrix<double> Tloc = dZ_j.transpose() * ADA_i * Zi;
       // Embed into full W-space

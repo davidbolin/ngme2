@@ -2210,7 +2210,7 @@ double BlockModel::qq_trace(const SparseMatrix<double> &T, double &probe_var) {
 // large latent-space terms separately when only their difference matters.
 bool BlockModel::tensor_observation_trace(bool shared_seed) {
   if (n_latent != 1 || corr_measure || n_theta_sigma || n_obs <= 0 ||
-      n_obs >= W_sizes || V_sizes != W_sizes)
+      n_obs >= W_sizes || V_sizes != W_sizes || qq_jitter_ != 0.0)
     return false;
   auto &latent = *latents.front();
   const auto *tp = latent.tensor_operator();

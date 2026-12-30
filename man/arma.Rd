@@ -33,8 +33,8 @@ arma(
 An `ngme_operator` describing the ARMA(p, q) latent model.
 }
 \description{
-General ARMA(p, q) latent operator under AZW: K W = Z eps,
-where K encodes the AR part and Z encodes the MA part.
+General ARMA(p, q) latent operator. The state solves K W = eps and
+the field is Z W, where K encodes the AR part and Z the MA part.
 }
 \details{
 - Supports p, q <= 2. The user provides standard AR/MA coefficients (ar, ma).

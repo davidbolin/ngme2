@@ -1,5 +1,15 @@
 # ngme2 1.0.3
 
+* `tp()` updates both factors when its coefficients change. In
+  `bv(share_param = TRUE)`, compatible children now share a single
+  coefficient vector and prior while keeping separate amplitudes.
+  Rebuild models created with the old two-block sharing layout.
+* Use `field_scale()` with a centered design to estimate spatial field
+  scaling jointly with the Matérn range. Simulation, fitting and prediction
+  now propagate fractional output maps through `bv()` and `tp()`.
+* `generic_ns()` keeps parameter factors in declaration order and avoids
+  symmetric factorization of products that can become asymmetric during
+  optimization.
 * Stabilize Rao-Blackwellized gradients for nearly noiseless observations
   when a latent coefficient loads on just one observation, including AR(1)
   series with gaps. This avoids large spurious fixed-effect updates.

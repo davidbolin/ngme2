@@ -102,8 +102,8 @@ ar1 <- function(mesh = NULL, rho = 0) {
 
 #' ngme ARMA(p, q) model specification
 #'
-#' General ARMA(p, q) latent operator under AZW: K W = Z eps,
-#' where K encodes the AR part and Z encodes the MA part.
+#' General ARMA(p, q) latent operator. The state solves K W = eps and
+#' the field is Z W, where K encodes the AR part and Z the MA part.
 #'
 #' @param mesh Integer vector or `inla.mesh.1d` object.
 #' @param ar_order Integer p (0, 1, or 2).
@@ -147,6 +147,10 @@ arma <- function(
   q <- as.integer(ma_order)
   stopifnot("ar_order >= 0" = p >= 0, "ma_order >= 0" = q >= 0)
 
+  stopifnot(
+    "fix_ar must be scalar or have length ar_order" = length(fix_ar) %in% c(1L, p),
+    "fix_ma must be scalar or have length ma_order" = length(fix_ma) %in% c(1L, q)
+  )
   if (is.null(ar)) ar <- rep(0, p) else stopifnot(length(ar) == p)
   if (is.null(ma)) ma <- rep(0, q) else stopifnot(length(ma) == q)
 
@@ -155,11 +159,11 @@ arma <- function(
   h <- c(diff(mesh$loc), 1)
   stopifnot("The mesh should be 1d and has gap 1." = all(h[1:(n - 1)] == 1))
 
-  # Build AR bases for placeholder K printing (Cj and G)
+  # AR lag j starts at row j + 1, as in the C++ operator.
   Cs <- vector("list", max(1, p))
   if (p > 0) {
     for (j in 1:p) {
-      Cs[[j]] <- Matrix::sparseMatrix(i = (p + 1):n, j = (p + 1 - j):(n - j), x = -1, dims = c(n, n))
+      Cs[[j]] <- Matrix::sparseMatrix(i = (j + 1):n, j = 1:(n - j), x = -1, dims = c(n, n))
     }
   } else {
     Cs[[1]] <- Matrix::sparseMatrix(i = 1, j = 1, x = 0, dims = c(n, n))
@@ -212,20 +216,18 @@ arma <- function(
   theta_K <- c(theta_ar_raw, theta_ma_raw)
   names(theta_K) <- c(if (p > 0) paste0("ar", 1:p), if (q > 0) paste0("ma", 1:q))
 
-  # placeholder K using friendly AR coefficients (printing)
-  K0 <- G
-  if (p > 0) {
-    for (j in 1:p) K0 <- K0 + ar[j] * Cs[[j]]
+  update_K <- function(theta_K) {
+    phi <- from_raw_vec(theta_K[seq_len(p)], p)
+    K <- G
+    for (j in seq_len(p)) K <- K + phi[j] * Cs[[j]]
+    ngme_as_sparse(K)
   }
-  K0 <- ngme_as_sparse(K0)
 
   # Attach spec for MA part (names for MA params now 'ma1..ma_q')
   Z_spec <- list(type = "ma", order = q, param = paste0("ma", 1:q))
 
   # Build MA shift matrices L^j (1 on the j-th sub-diagonal), matching the Lpow
-  # the backend builds. These cannot be taken from Cs: Cs is indexed by the AR
-  # order and its band starts at row p + 1, so reusing it drops rows when q < p
-  # and is out of bounds altogether when q > p.
+  # the backend builds. The MA order may exceed the AR order.
   Ls <- vector("list", max(1, q))
   if (q > 0) {
     for (j in 1:q) {
@@ -237,12 +239,12 @@ arma <- function(
     Ls[[1]] <- Matrix::sparseMatrix(i = 1, j = 1, x = 0, dims = c(n, n))
   }
 
-  # placeholder Z using friendly MA coefficients: Z = I + sum theta_j L^j
-  Z0 <- G
-  if (q > 0) {
-    for (j in 1:q) Z0 <- Z0 + ma[j] * Ls[[j]]
+  update_Z <- function(theta_K) {
+    psi <- from_raw_vec(theta_K[p + seq_len(q)], q)
+    Z <- G
+    for (j in seq_len(q)) Z <- Z + psi[j] * Ls[[j]]
+    ngme_as_sparse(Z)
   }
-  Z0 <- ngme_as_sparse(Z0)
 
   # Build per-parameter transforms mapping raw -> user-friendly proxy.
   # Note: for order 2, transforms map to PACF components (tanh(raw/2)),
@@ -263,15 +265,17 @@ arma <- function(
     # param_space omitted: R passes raw theta_K now
     matrices = c(Cs, list(G)),
     h = h,
-    K = K0,
-    Z = Z0,
+    K = update_K(theta_K),
+    Z = update_Z(theta_K),
+    update_K = update_K,
+    update_Z = update_Z,
     symmetric = FALSE,
     zero_trace = FALSE,
     param_name = names(theta_K),
     param_trans = make_trans_list(p, q),
     Z_spec = Z_spec,
-    fix_rho = rep(as.logical(fix_ar), p),
-    fix_phi = rep(as.logical(fix_ma), q),
+    fix_rho = rep(as.logical(fix_ar), length.out = p),
+    fix_phi = rep(as.logical(fix_ma), length.out = q),
     p = p, q = q,
     generic_type = "none"
   )
@@ -828,7 +832,8 @@ ou <- function(
 #' @param kappa the range parameter, for the stationary model, it is the range parameter
 #' @param theta_kappa kappa = exp(B_kappa * theta_kappa), for the non-stationary model, it is the range parameter
 #' @param fix_alpha if FALSE, enable fractional modeling
-#' @param rational_order order of rational approximation for fractional operators (default: 2)
+#' @param rational_order Order of the built-in rational approximation for
+#'   fractional operators, an integer between 1 and 4 (default 2).
 #' @param B_kappa bases for theta_kappa, ignore if use the stationary model
 #'
 #' @return ngme_operator object
@@ -846,10 +851,9 @@ matern <- function(
   }
 
   mesh <- ngme_build_mesh(mesh)
-  if (fix_alpha && alpha != 2 && alpha != 4) {
-    if (!requireNamespace("rSPDE", quietly = TRUE)) {
-      stop("For fixed alpha values not equal to 2 or 4, the 'rSPDE' package is required. Please install it with: install.packages('rSPDE')")
-    }
+  fractional <- !fix_alpha || !alpha %in% c(2, 4)
+  if (fractional && (length(rational_order) != 1L || !rational_order %in% 1:4)) {
+    stop("rational_order must be an integer from 1 to 4.")
   }
 
   # Get mesh dimensions first (needed for B_kappa initialization)
@@ -922,27 +926,25 @@ matern <- function(
   Ci <- ngme_as_sparse(Ci)
   B_K <- if (stationary) matrix(1, nrow = mesh_n, ncol = 1) else B_kappa
 
-  # Placeholder K for printing; real K is built in C++
+  # The polynomial cases have an identity output map. Fractional cases
+  # use the same rational approximation as the sampler below.
   update_K <- function(theta_K) {
-    if (stationary && fix_alpha && alpha == 4) {
+    if (stationary && alpha == 4) {
       kappa_sq <- exp(2 * theta_K[1])
       K <- kappa_sq^2 * C + 2 * kappa_sq * G + G %*% Ci %*% G
     } else if (stationary) {
-      K <- exp(if (fix_alpha) theta_K[1] else theta_K[2])^2 * C + G
-    } else if (fix_alpha && alpha == 4) {
+      K <- exp(2 * theta_K[1]) * C + G
+    } else if (alpha == 4) {
       kappas <- exp(as.numeric(B_K %*% theta_K))
       D_kappa <- Matrix::Diagonal(x = kappas)
       K <- D_kappa %*% C %*% D_kappa %*% Ci %*% D_kappa %*% C %*% D_kappa +
         D_kappa %*% C %*% D_kappa %*% Ci %*% G +
         G %*% Ci %*% D_kappa %*% C %*% D_kappa +
         G %*% Ci %*% G
-    } else if (fix_alpha && alpha == 2) {
+    } else {
       kappas <- exp(as.numeric(B_K %*% theta_K))
       D_kappa <- Matrix::Diagonal(x = kappas)
       K <- D_kappa %*% C %*% D_kappa + G
-    } else {
-      kappas <- exp(as.numeric(B_K %*% (if (fix_alpha) theta_K else theta_K[-1])))
-      K <- Matrix::Diagonal(x = kappas^2) %*% C + G
     }
     ngme_as_sparse(K)
   }
@@ -951,8 +953,8 @@ matern <- function(
   op_args <- list(
     mesh = mesh,
     model = "matern",
-    update_K = update_K,
-    K = update_K(theta_K),
+    update_K = if (!fractional) update_K,
+    K = if (fractional) G else update_K(theta_K),
     h = h,
     theta_K = theta_K,
     generic_type = "none",
@@ -993,7 +995,20 @@ matern <- function(
       op_args$param_trans <- c(list(alpha_trans), rep(list(identity), p))
     }
   }
-  do.call(ngme_operator, op_args)
+  op <- do.call(ngme_operator, op_args)
+  if (fractional) op <- fractional_matern_callbacks(op)
+  op
+}
+
+# Keep the initial specification separate from the callbacks that use it.
+fractional_matern_callbacks <- function(spec) {
+  pair <- ngme_operator_matrices_cpp(spec, spec$theta_K)
+  op <- spec
+  op$K <- pair$K
+  op$Z <- pair$Z
+  op$update_K <- function(theta_K) ngme_operator_matrices_cpp(spec, theta_K)$K
+  op$update_Z <- function(theta_K) ngme_operator_matrices_cpp(spec, theta_K)$Z
+  op
 }
 
 #' ngme random effect model

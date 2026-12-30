@@ -926,55 +926,49 @@ ngme_post_samples <- function(
   }
 }
 
-#' @title variance of the data or the latent field
-#' @description
-#' Compute the variance of the data or the latent field
-#'
-#' @param ngme_object ngme_model
-#' @param model_name
-#'   if model_name = "data", then return the covariance matrix of the data (without measurement noise)
-#'   if the model_name is the name or index of the latent, then return the covariance matrix of the latent field
-#' @param replicate which replicate (default = 1)
-#'
-#' @return a data.frame of posterior samples (mesh_size * n_post_samples)
+#' @title Covariance of the data or a latent field
+#' @description Average the field covariance conditional on the sampled
+#'   mixing variables. For Gaussian innovations this is the field covariance.
+#'   For mixtures this excludes variation of the conditional mean.
+#' @param ngme_object A fitted ngme object.
+#' @param model_name A latent name or index, or "data" for the sum of the
+#'   mapped field covariances without measurement noise.
+#' @param replicate Which replicate (default 1).
+#' @return A covariance matrix.
 #' @export
 ngme_cov_matrix <- function(
     ngme_object,
     model_name = "data",
     replicate = 1) {
-  ngme_rep <- ngme_object$replicates[[replicate]]
-
+  block <- ngme_object$replicates[[replicate]]
   stopifnot(
     "Please provide the correct ngme object." = inherits(ngme_object, "ngme"),
     "Please provide the correct model name or index." =
-      model_name %in% c(
-        "data",
-        sapply(ngme_rep$models, function(model) model$name),
-        1:length(ngme_rep$models)
-      )
+      model_name %in% c("data", names(block$models), seq_along(block$models)),
+    "The fitted object must contain mixing samples." = !is.null(block$post_V)
   )
 
-  if (model_name == "data") {
-    V_mean <- apply(ngme_rep$post_V, 1, mean)
-
-    diag_K <- Matrix::bdiag(
-      sapply(ngme_rep$models, function(model) model$operator$K)
-    )
-
-    Q <- diag_K %*% diag(1 / V_mean) %*% Matrix::t(diag_K)
-    block_A <- Reduce(cbind, sapply(ngme_rep$models, function(model) model$A))
-
-    # return A Q^(-1) A^t,
-    return(block_A %*% Matrix::solve(Q, Matrix::t(block_A)))
-  } else {
-    K <- ngme_rep$models[[model_name]]$operator$K
-
-    idx <- idx_range(ngme_rep, model_name)
-    V_mean <- apply(ngme_rep$post_V[idx, , ], 1, mean)
-
-    Q <- K %*% diag(1 / V_mean) %*% Matrix::t(K)
-    return(solve(Q))
+  # For the observation map H = A Z (or Z alone), solve for (H K^-1)'.
+  # Avoid squaring the condition number by forming a precision matrix.
+  V <- rowMeans(block$post_V)
+  covariance <- function(i) {
+    model <- block$models[[i]]
+    op <- model$operator
+    # Simple operators with a constant output map store only the fitted
+    # coefficients during extraction. Their cached K may still be the start.
+    if (is.null(op$update_Z) && is.function(op$update_K) && op$n_theta_K > 0L) {
+      op$K <- ngme_child_K(op, op$theta_K)
+    }
+    H <- if (model_name == "data") model$A %*% op$Z else op$Z
+    sigma <- exp(as.numeric(model$noise$B_sigma %*% model$noise$theta_sigma))
+    sd <- sigma * sqrt(V[idx_range(block, i)])
+    map_t <- Matrix::solve(Matrix::t(op$K), Matrix::t(H))
+    Matrix::crossprod(Matrix::Diagonal(x = sd) %*% map_t)
   }
+  if (model_name == "data") {
+    return(Reduce(`+`, lapply(seq_along(block$models), covariance)))
+  }
+  covariance(model_name)
 }
 
 
@@ -1005,53 +999,15 @@ ngme_build_A <- function(model, mesh, map, operator, group, group_levels = NULL)
     stopifnot("The map[[1]] of the tp model is not valid, out of range." = all(blk_group <= (mesh_t$range[2] + 1)))
 
     blk <- fmesher::fm_block(blk_group, n_block = mesh_t$n)
-    basis <- fmesher::fm_basis(mesh_s, loc = map[[2]])
-    A0 <- fmesher::fm_row_kron(Matrix::t(blk), basis)
-
-    if (model == "tp" && operator$second$model %in% c("bv", "bv_matern", "bv2")) {
-      # for tp-bv model
-      # check if group is valid
-      if (length(group) == 0) stop("Please provide the `group` argument.")
-      all(group %in% group_levels) || stop("The group is not valid.")
-      length(group) == length_map(map[[1]]) || stop("The length of group should be equal to the length of map.")
-      # tp bv model
-      # 1. expand A <- cbind(A, 0), double the column
-      # 2. move 2nd field to the 2nd half
-      # 3. re-order the 1st and 2nd
-      # e.g., (each field is of size 2)
-      # 1 2 3 4 5 6 7 8 to
-      # 1 2 5 6 3 4 7 8
-      A_expand <- cbind(
-        A0,
-        matrix(0, nrow = nrow(A0), ncol = ncol(A0))
-      )
-
-      # select row (of the 2nd field)
-      row_2nd_field <- group == group_levels[[2]]
-      half_1st <- 1:ncol(A0)
-      half_2nd <- 1:ncol(A0) + ncol(A0)
-
-      # Move the 2nd field to the right
-      A_expand[row_2nd_field, half_2nd] <-
-        A_expand[row_2nd_field, half_1st]
-
-      if (any(row_2nd_field)) {
-        A_expand[row_2nd_field, half_1st] <- 0
-      }
-
-      # Re-order to match K = K_t %x% K_bv (time-major, fields within time)
-      n_t <- operator$first$mesh$n
-      n_s <- operator$second$mesh$n
-      n_ts <- n_t * n_s
-      field1 <- matrix(seq_len(n_ts), nrow = n_s, ncol = n_t)
-      field2 <- field1 + n_ts
-      reorder_idx <- as.vector(rbind(field1, field2))
-
-      # return after re-order
-      return(ngme_as_sparse(A_expand[, reorder_idx]))
+    # K_t (x) K_bv is time-major, then field, then spatial vertex. Form
+    # the field rows first so no dense zero block or permutation is needed.
+    basis <- if (model == "tp" && operator$second$model %in% c("bv", "bv_matern", "bv2")) {
+      ngme_build_A(operator$second$model, mesh_s, map[[2]], operator$second,
+                   group, group_levels)
     } else {
-      return(ngme_as_sparse(A0))
+      fmesher::fm_basis(mesh_s, loc = map[[2]])
     }
+    return(ngme_as_sparse(fmesher::fm_row_kron(Matrix::t(blk), basis)))
   }
 
   # bivariate model (including VAR(1))
@@ -1061,7 +1017,13 @@ ngme_build_A <- function(model, mesh, map, operator, group, group_levels = NULL)
     all(group %in% group_levels) || stop("The group is not valid.")
     length(group) == length_map(map) || stop("The length of group should be equal to the length of map.")
 
-    blk_group <- as.integer(as.factor(group))
+    # Match by child name even if factor levels are reversed, or prediction
+    # asks for a single field. Preserve positional labels on older models.
+    if (length(operator$model_names) == 2L && all(group_levels %in% operator$model_names)) {
+      group_levels <- operator$model_names
+    }
+    if (length(group_levels) != 2L) stop("A bivariate model requires two field levels.")
+    blk_group <- match(group, group_levels)
     blk <- fmesher::fm_block(blk_group, n_block = length(group_levels))
     basis <- fmesher::fm_basis(mesh, loc = map)
     A <- fmesher::fm_row_kron(Matrix::t(blk), basis)

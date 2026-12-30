@@ -2,21 +2,23 @@
 % Please edit documentation in R/util.R
 \name{ngme_cov_matrix}
 \alias{ngme_cov_matrix}
-\title{variance of the data or the latent field}
+\title{Covariance of the data or a latent field}
 \usage{
 ngme_cov_matrix(ngme_object, model_name = "data", replicate = 1)
 }
 \arguments{
-\item{ngme_object}{ngme_model}
+\item{ngme_object}{A fitted ngme object.}
 
-\item{model_name}{if model_name = "data", then return the covariance matrix of the data (without measurement noise)
-if the model_name is the name or index of the latent, then return the covariance matrix of the latent field}
+\item{model_name}{A latent name or index, or "data" for the sum of the
+mapped field covariances without measurement noise.}
 
-\item{replicate}{which replicate (default = 1)}
+\item{replicate}{Which replicate (default 1).}
 }
 \value{
-a data.frame of posterior samples (mesh_size * n_post_samples)
+A covariance matrix.
 }
 \description{
-Compute the variance of the data or the latent field
+Average the field covariance conditional on the sampled
+  mixing variables. For Gaussian innovations this is the field covariance.
+  For mixtures this excludes variation of the conditional mean.
 }

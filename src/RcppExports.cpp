@@ -157,6 +157,19 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// ngme_operator_matrices_cpp
+Rcpp::List ngme_operator_matrices_cpp(const Rcpp::List& op, const Eigen::VectorXd& theta_K, bool derivatives);
+RcppExport SEXP _ngme2_ngme_operator_matrices_cpp(SEXP opSEXP, SEXP theta_KSEXP, SEXP derivativesSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type op(opSEXP);
+    Rcpp::traits::input_parameter< const Eigen::VectorXd& >::type theta_K(theta_KSEXP);
+    Rcpp::traits::input_parameter< bool >::type derivatives(derivativesSEXP);
+    rcpp_result_gen = Rcpp::wrap(ngme_operator_matrices_cpp(op, theta_K, derivatives));
+    return rcpp_result_gen;
+END_RCPP
+}
 // rGIG_cpp
 Eigen::VectorXd rGIG_cpp(const Eigen::VectorXd& p, const Eigen::VectorXd& a, const Eigen::VectorXd& b, unsigned long seed);
 RcppExport SEXP _ngme2_rGIG_cpp(SEXP pSEXP, SEXP aSEXP, SEXP bSEXP, SEXP seedSEXP) {
@@ -184,6 +197,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_ngme2_group_cv_cpp", (DL_FUNC) &_ngme2_group_cv_cpp, 7},
     {"_ngme2_group_cv_exact_cpp", (DL_FUNC) &_ngme2_group_cv_exact_cpp, 8},
     {"_ngme2_compute_log_like_cpp", (DL_FUNC) &_ngme2_compute_log_like_cpp, 1},
+    {"_ngme2_ngme_operator_matrices_cpp", (DL_FUNC) &_ngme2_ngme_operator_matrices_cpp, 3},
     {"_ngme2_rGIG_cpp", (DL_FUNC) &_ngme2_rGIG_cpp, 4},
     {NULL, NULL, 0}
 };

@@ -25,7 +25,8 @@ matern(
 
 \item{theta_kappa}{kappa = exp(B_kappa * theta_kappa), for the non-stationary model, it is the range parameter}
 
-\item{rational_order}{order of rational approximation for fractional operators (default: 2)}
+\item{rational_order}{Order of the built-in rational approximation for
+fractional operators, an integer between 1 and 4 (default 2).}
 
 \item{B_kappa}{bases for theta_kappa, ignore if use the stationary model}
 }

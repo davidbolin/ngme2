@@ -35,7 +35,7 @@ generic_ns::generic_ns(const Rcpp::List& operator_list) :
                 idx -= 1;
             }
             
-            param_map[param_name] = indices;
+            param_map.emplace_back(param_name, indices);
         }
     }
     
@@ -87,7 +87,6 @@ void generic_ns::build_KZ(const VectorXd& theta_K) {
     int n = matrices[0].rows();
     
     // Create parameter matrices using basis expansions
-    std::map<std::string, SparseMatrix<double, 0, int>> param_matrices;
     std::vector<SparseMatrix<double, 0, int>> all_matrices;
     
     // First, create parameter matrices
@@ -135,15 +134,9 @@ void generic_ns::build_KZ(const VectorXd& theta_K) {
             diag_mat.insert(i, i) = expanded_values(i);
         }
         
-        // Store parameter matrix
-        param_matrices[param_name] = diag_mat;
+        all_matrices.push_back(std::move(diag_mat));
     }
-    
-    // Create combined list of matrices (parameters first, then fixed matrices)
-    for (const auto& param_pair : param_matrices) {
-        all_matrices.push_back(param_pair.second);
-    }
-    
+
     for (const auto& mat : matrices) {
         all_matrices.push_back(mat);
     }

@@ -37,6 +37,7 @@ bool FieldScale::update_dKdZ(const VectorXd &theta) {
   if (!cur_opts_)
     return false;
   UpdateOptions opts = *cur_opts_;
+  opts.compute_d2K = opts.compute_d2K || opts.compute_HK_trace;
   if (!opts.fix_mask_thetaK.empty())
     opts.fix_mask_thetaK.resize(p);
   child->update_all(theta.head(p), opts);
@@ -51,7 +52,14 @@ bool FieldScale::update_dKdZ(const VectorXd &theta) {
       dZ[j].setZero();
     }
   }
+  const bool has_mask =
+      static_cast<int>(cur_opts_->fix_mask_thetaK.size()) == n_theta_K;
   for (int j = 0; j < F.cols(); ++j) {
+    if (has_mask && cur_opts_->fix_mask_thetaK[p + j]) {
+      dK[p + j].setZero();
+      dZ[p + j].setZero();
+      continue;
+    }
     if (scale_Z) {
       dK[p + j].setZero();
       dZ[p + j] = F.col(j).asDiagonal() * Z;

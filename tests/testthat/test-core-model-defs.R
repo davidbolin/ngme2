@@ -102,7 +102,7 @@ test_that("listed model types are the exported model constructors", {
   types <- ngme_model_types()
   expect_setequal(types, c(
     "iid", "re", "ar1", "ar", "arma", "var1", "rw1", "rw2", "ou", "matern",
-    "tp", "bv", "bv_matern", "spacetime", "generic", "generic_ns"
+    "tp", "bv", "bv_matern", "spacetime", "generic", "generic_ns", "field_scale"
   ))
   expect_identical(anyDuplicated(types), 0L)
   expect_true(all(vapply(types, function(type) {

@@ -6,6 +6,7 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #define COMPLEX R_COMPLEX
@@ -250,6 +251,25 @@ public:
   bool traces_ready() const { return trace_ready; }
 };
 
+class FieldScale : public Operator {
+  std::shared_ptr<Operator> child;
+  MatrixXd F;
+  bool scale_Z;
+  int p; // Number of parameters before gamma.
+  VectorXd multiplier(const VectorXd &theta) const;
+
+public:
+  FieldScale(const Rcpp::List &);
+  void build_KZ(const VectorXd &) override;
+  bool update_dKdZ(const VectorXd &) override;
+  bool compute_traces_structured(const VectorXd &, const UpdateOptions &) override;
+  std::vector<bool> get_fix_mask_K() const override {
+    auto mask = child->get_fix_mask_K();
+    mask.resize(n_theta_K, false);
+    return mask;
+  }
+};
+
 class Matern : public Operator {
 private:
   SparseMatrix<double, 0, int> G, C, Ci;
@@ -336,6 +356,7 @@ private:
 
 public:
   Tensor_prod(const Rcpp::List &);
+  std::vector<bool> get_fix_mask_K() const override;
 
   void build_KZ(const VectorXd &) override;
   // Analytic derivatives from the Kronecker structure:
@@ -507,9 +528,11 @@ private:
   int n; // dim of K1 and K2 (same)
   bool share_param, fix_theta, use_c_param;
   double bv_theta;
+  double fixed_c1, fixed_c2;
 
 public:
   Bivar(const Rcpp::List &);
+  std::vector<bool> get_fix_mask_K() const override;
 
   void build_KZ(const VectorXd &) override;
 
@@ -553,8 +576,8 @@ private:
   // Position combinations for matrix operations
   vector<vector<int>> position;
 
-  // Parameter mappings
-  std::map<string, vector<int>> param_map;
+  // position indexes parameters in declaration order, not alphabetical order.
+  vector<std::pair<string, vector<int>>> param_map;
 
   // Parameter transformations
   std::map<string, string> trans_map;

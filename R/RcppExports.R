@@ -45,6 +45,10 @@ compute_log_like_cpp <- function(R_ngme) {
     .Call(`_ngme2_compute_log_like_cpp`, R_ngme)
 }
 
+ngme_operator_matrices_cpp <- function(op, theta_K, derivatives = FALSE) {
+    .Call(`_ngme2_ngme_operator_matrices_cpp`, op, theta_K, derivatives)
+}
+
 rGIG_cpp <- function(p, a, b, seed) {
     .Call(`_ngme2_rGIG_cpp`, p, a, b, seed)
 }

@@ -14,49 +14,67 @@ Bivar::Bivar(const Rcpp::List &operator_list)
       share_param(Rcpp::as<bool>(operator_list["share_param"])),
       fix_theta(Rcpp::as<bool>(operator_list["fix_theta"])),
       use_c_param(Rcpp::as<bool>(operator_list["use_c_param"])),
-      bv_theta(Rcpp::as<double>(operator_list["bv_theta"])) {}
+      bv_theta(Rcpp::as<double>(operator_list["bv_theta"])),
+      fixed_c1(operator_list.containsElementNamed("c1")
+                   ? Rcpp::as<double>(operator_list["c1"]) : 1.0),
+      fixed_c2(operator_list.containsElementNamed("c2")
+                   ? Rcpp::as<double>(operator_list["c2"]) : 1.0) {
+  const int prefix = (fix_theta ? 1 : 2) + (use_c_param ? 2 : 0);
+  if (first->get_h().size() != n || second->get_h().size() != n ||
+      n_theta_K != prefix + n_theta_1 + (share_param ? 0 : n_theta_2) ||
+      (share_param && (n_theta_1 != n_theta_2 ||
+                       first->get_fix_mask_K() != second->get_fix_mask_K())))
+    throw std::invalid_argument("bv: incompatible child dimensions or parameter layout");
+}
+
+std::vector<bool> Bivar::get_fix_mask_K() const {
+  auto mask = first->get_fix_mask_K();
+  if (!share_param) {
+    const auto other = second->get_fix_mask_K();
+    mask.insert(mask.end(), other.begin(), other.end());
+  }
+  mask.insert(mask.begin(), n_theta_K - mask.size(), false);
+  return mask;
+}
 
 void Bivar::build_KZ(const VectorXd &theta_K) {
-  double theta;
-  double rho;
-  double c1 = 1.0, c2 = 1.0;
-  VectorXd theta_K1, theta_K2;
-
   int idx = 0;
-  if (fix_theta) {
-    theta = bv_theta;
-  } else {
-    double eta = theta_K(idx++);
-    theta = std::atan(eta);
-  }
-  rho = theta_K(idx++);
+  const double theta = fix_theta ? bv_theta : std::atan(theta_K(idx++));
+  const double rho = theta_K(idx++);
+  const double c1 = use_c_param ? std::exp(theta_K(idx++)) : fixed_c1;
+  const double c2 = use_c_param ? std::exp(theta_K(idx++)) : fixed_c2;
 
-  if (use_c_param) {
-    c1 = exp(theta_K(idx++));
-    c2 = exp(theta_K(idx++));
-  }
+  // In shared mode a single perturbation in Operator::update_all changes
+  // both children, including both contributions to the output derivative.
+  first->build_KZ(theta_K.segment(idx, n_theta_1));
+  if (!share_param)
+    idx += n_theta_1;
+  second->build_KZ(theta_K.segment(idx, n_theta_2));
 
-  theta_K1 = theta_K.segment(idx, n_theta_1);
-  idx += n_theta_1;
-  theta_K2 = theta_K.segment(idx, n_theta_2);
-
-  Matrix2d D = getD(theta, rho);
-  first->build_KZ(theta_K1);
-  second->build_KZ(theta_K2);
-
-  SparseMatrix<double> K00 =
-      c1 * VectorXd::Constant(n, D(0, 0)).asDiagonal() * first->getK();
-  SparseMatrix<double> K01 =
-      c2 * VectorXd::Constant(n, D(0, 1)).asDiagonal() * second->getK();
-  SparseMatrix<double> K10 =
-      c1 * VectorXd::Constant(n, D(1, 0)).asDiagonal() * first->getK();
-  SparseMatrix<double> K11 =
-      c2 * VectorXd::Constant(n, D(1, 1)).asDiagonal() * second->getK();
-
-  setSparseBlock(&K, 0, 0, K00);
-  setSparseBlock(&K, 0, n, K01);
-  setSparseBlock(&K, n, 0, K10);
-  setSparseBlock(&K, n, n, K11);
+  // Fill by column so changes in the children's sparsity leave no stale
+  // coefficients. The rotation mixes innovations, not the field output Z.
+  const Matrix2d D = getD(theta, rho);
+  K.setZero();
+  K.reserve(2 * (first->getK().nonZeros() + second->getK().nonZeros()));
+  Z.setZero();
+  Z.reserve(first->getZ().nonZeros() + second->getZ().nonZeros());
+  auto append = [&](const Operator &op, int block, double scale) {
+    for (int j = 0; j < n; ++j) {
+      K.startVec(block * n + j);
+      for (int row = 0; row < 2; ++row) {
+        const double weight = scale * D(row, block);
+        for (SparseMatrix<double>::InnerIterator it(op.getK(), j); it; ++it)
+          K.insertBack(row * n + it.row(), block * n + j) = weight * it.value();
+      }
+      Z.startVec(block * n + j);
+      for (SparseMatrix<double>::InnerIterator it(op.getZ(), j); it; ++it)
+        Z.insertBack(block * n + it.row(), block * n + j) = it.value();
+    }
+  };
+  append(*first, 0, c1);
+  append(*second, 1, c2);
+  K.finalize();
+  Z.finalize();
 }
 
 Matrix2d Bivar::getD(double theta, double rho) const {

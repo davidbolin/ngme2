@@ -61,36 +61,20 @@ Tensor_prod::Tensor_prod(const Rcpp::List &operator_list)
       second(OperatorFactory::create(operator_list["second"])),
       n_theta_1(first->get_n_theta_K()), n_theta_2(second->get_n_theta_K()) {}
 
-void Tensor_prod::build_KZ(const VectorXd &theta_K) {
-  // build_KZ runs at the top of every update_all, so this is where the factors
-  // stop being current for the theta the rest of the call will use.
-  factors_current_ = false;
-  // report the time for this function
-  double time = 0;
-  auto timer_computeg = std::chrono::steady_clock::now();
-  // std::cout << "update K now" << std::endl;
-  first->build_KZ(theta_K.segment(0, n_theta_1));
-  // std::cout << "update K now1" << std::endl;
-  second->build_KZ(theta_K.segment(n_theta_1, n_theta_2));
-  // std::cout << "new K size = " << first->getK().rows() *
-  // second->getK().rows() << " " << first->getK().cols() *
-  // second->getK().cols() << std::endl;
-
-  // use Eigen kronecker product
-  KroneckerProductSparse<SparseMatrix<double>, SparseMatrix<double>>
-      kroneckerEigen(first->getK(), second->getK());
-
-  kroneckerEigen.evalTo(K);
-  // std::cout << "update K now3" << std::endl;
-
-  time = std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::steady_clock::now() - timer_computeg)
-             .count();
-  // std::cout << "size and time for kronecker product is " << K.rows() << " "
-  // << K.cols() << " " << time << std::endl; Z remains identity (set once in
-  // Operator base)
+std::vector<bool> Tensor_prod::get_fix_mask_K() const {
+  auto mask = first->get_fix_mask_K();
+  const auto tail = second->get_fix_mask_K();
+  mask.insert(mask.end(), tail.begin(), tail.end());
+  return mask;
 }
 
+void Tensor_prod::build_KZ(const VectorXd &theta_K) {
+  factors_current_ = false;
+  first->build_KZ(theta_K.head(n_theta_1));
+  second->build_KZ(theta_K.tail(n_theta_2));
+  Eigen::kroneckerProduct(first->getK(), second->getK()).evalTo(K);
+  Eigen::kroneckerProduct(first->getZ(), second->getZ()).evalTo(Z);
+}
 
 // Analytic dK for a tensor product.
 //
@@ -102,8 +86,7 @@ void Tensor_prod::build_KZ(const VectorXd &theta_K) {
 // Kronecker product once per parameter per iteration by finite differences and
 // carrying that difference's O(eps) error into the gradient.
 //
-// Returns false if either factor lacks analytic derivatives, leaving the base
-// class to difference as before.
+// Each factor can supply either analytic or numerical derivatives.
 // Bring both factors up to date at theta, with the options the parent's
 // derivatives and structured traces between them need. Runs at most once per
 // update_all: update_dKdZ gets here first, and update_d2Kd2Z and
@@ -131,10 +114,10 @@ bool Tensor_prod::update_factors(const VectorXd &theta,
   sub.compute_K = true;
   sub.compute_Z = true;
   sub.compute_dK = true;
-  sub.compute_dZ = false;
+  sub.compute_dZ = opts.compute_dZ || opts.compute_d2Z;
   // A superset of what either consumer needs, so one update serves both.
   sub.compute_d2K = opts.compute_HK_trace || opts.compute_d2K;
-  sub.compute_d2Z = false;
+  sub.compute_d2Z = opts.compute_d2Z;
   // The structured traces need each factor's own tr(F^-1 dF) whenever EITHER
   // trace family is wanted -- theta_K can be fixed (no first-order trace) while
   // a preconditioner still asks for H_K.
@@ -177,74 +160,21 @@ bool Tensor_prod::update_dKdZ(const VectorXd &theta_K) {
   }();
   if (disabled)
     return false;
-  if (n_theta_1 + n_theta_2 != n_theta_K)
+  if (!cur_opts_ || !update_factors(theta_K, *cur_opts_))
     return false;
-  const VectorXd th1 = theta_K.segment(0, n_theta_1);
-  const VectorXd th2 = theta_K.segment(n_theta_1, n_theta_2);
 
-  // build_KZ() has already left both factors at this theta.
-  const SparseMatrix<double> K1 = first->getK();
-  const SparseMatrix<double> K2 = second->getK();
-  if ((int)dK.size() != n_theta_K)
-    dK.assign(n_theta_K, SparseMatrix<double>(h.size(), h.size()));
-
-  const double eps = last_eps_dK_;
-  auto kron_into = [](const SparseMatrix<double> &A,
-                      const SparseMatrix<double> &B,
-                      SparseMatrix<double> &out) {
-    KroneckerProductSparse<SparseMatrix<double>, SparseMatrix<double>> kp(A, B);
-    kp.evalTo(out);
-  };
-
-  // Perturbing a parameter of one factor leaves the other factor untouched, so
-  //     dK/dtheta_1j = (dK_1/dtheta_1j) (x) K_2
-  //     dK/dtheta_2j = K_1 (x) (dK_2/dtheta_2j)
-  // and the derivative is needed only on the SMALL factor, then lifted once.
-  // The base class instead rebuilds the whole Kronecker product per parameter
-  // and subtracts two full-size sparse matrices.
-  //
-  // Preferred route: ask each factor for its OWN dK. A factor with a closed
-  // form (matern, generic) then hands back an exact derivative, and the
-  // product inherits it. Falls back to differencing the factor when no options
-  // are in scope to drive the update.
-  bool from_factors = false;
-  if (cur_opts_ != nullptr && update_factors(theta_K, *cur_opts_)) {
-    from_factors = true;
-    for (int j = 0; j < n_theta_1; ++j)
-      kron_into(first->get_dK(j), K2, dK[j]);
-    for (int j = 0; j < n_theta_2; ++j)
-      kron_into(K1, second->get_dK(j), dK[n_theta_1 + j]);
+  // Each parameter moves one factor. Lift the small derivatives of K and Z
+  // separately, including a parameter-dependent fractional output map.
+  for (int j = 0; j < n_theta_1; ++j) {
+    Eigen::kroneckerProduct(first->get_dK(j), second->getK()).evalTo(dK[j]);
+    if (cur_opts_->compute_dZ)
+      Eigen::kroneckerProduct(first->get_dZ(j), second->getZ()).evalTo(dZ[j]);
   }
-
-  if (!from_factors) {
-    for (int j = 0; j < n_theta_1; ++j) {
-      VectorXd t = th1;
-      t(j) += eps;
-      first->build_KZ(t);
-      SparseMatrix<double> d1 = (first->getK() - K1) * (1.0 / eps);
-      kron_into(d1, K2, dK[j]);
-    }
-    if (n_theta_1 > 0)
-      first->build_KZ(th1); // restore
-
-    for (int j = 0; j < n_theta_2; ++j) {
-      VectorXd t = th2;
-      t(j) += eps;
-      second->build_KZ(t);
-      SparseMatrix<double> d2 = (second->getK() - K2) * (1.0 / eps);
-      kron_into(K1, d2, dK[n_theta_1 + j]);
-    }
-    if (n_theta_2 > 0)
-      second->build_KZ(th2); // restore
+  for (int j = 0; j < n_theta_2; ++j) {
+    Eigen::kroneckerProduct(first->getK(), second->get_dK(j)).evalTo(dK[n_theta_1 + j]);
+    if (cur_opts_->compute_dZ)
+      Eigen::kroneckerProduct(first->getZ(), second->get_dZ(j)).evalTo(dZ[n_theta_1 + j]);
   }
-
-  // Z is the identity for a tensor product and carries no parameters, so every
-  // dZ is zero. Setting them here also spares the base class differencing an
-  // n x n identity once per parameter.
-  if ((int)dZ.size() != n_theta_K)
-    dZ.assign(n_theta_K, SparseMatrix<double, 0, int>(h.size(), h.size()));
-  for (int j = 0; j < n_theta_K; ++j)
-    dZ[j].setZero();
   return true;
 }
 
@@ -289,33 +219,32 @@ bool Tensor_prod::update_d2Kd2Z(const VectorXd &theta_K) {
     d2Z.assign(n_theta_K, std::vector<SparseMatrix<double, 0, int>>(
                               n_theta_K, SparseMatrix<double, 0, int>(n, n)));
 
-  auto kron_into = [](const SparseMatrix<double> &A,
-                      const SparseMatrix<double> &B,
-                      SparseMatrix<double> &out) {
-    KroneckerProductSparse<SparseMatrix<double>, SparseMatrix<double>> kp(A, B);
-    kp.evalTo(out);
-  };
   auto put = [&](int a, int b, const SparseMatrix<double> &A,
-                 const SparseMatrix<double> &B) {
-    kron_into(A, B, d2K[a][b]);
-    d2Z[a][b].setZero();
+                 const SparseMatrix<double> &B, const SparseMatrix<double> &ZA,
+                 const SparseMatrix<double> &ZB) {
+    Eigen::kroneckerProduct(A, B).evalTo(d2K[a][b]);
+    if (cur_opts_->compute_d2Z)
+      Eigen::kroneckerProduct(ZA, ZB).evalTo(d2Z[a][b]);
     if (a != b) {
       d2K[b][a] = d2K[a][b];
-      d2Z[b][a].setZero();
+      if (cur_opts_->compute_d2Z)
+        d2Z[b][a] = d2Z[a][b];
     }
   };
 
   for (int j = 0; j < n_theta_1; ++j)
     for (int k = j; k < n_theta_1; ++k)
-      put(j, k, first->get_d2K(j, k), K2);
+      put(j, k, first->get_d2K(j, k), K2, first->get_d2Z(j, k), second->getZ());
 
   for (int j = 0; j < n_theta_1; ++j)
     for (int k = 0; k < n_theta_2; ++k)
-      put(j, n_theta_1 + k, first->get_dK(j), second->get_dK(k));
+      put(j, n_theta_1 + k, first->get_dK(j), second->get_dK(k),
+          first->get_dZ(j), second->get_dZ(k));
 
   for (int j = 0; j < n_theta_2; ++j)
     for (int k = j; k < n_theta_2; ++k)
-      put(n_theta_1 + j, n_theta_1 + k, K1, second->get_d2K(j, k));
+      put(n_theta_1 + j, n_theta_1 + k, K1, second->get_d2K(j, k),
+          first->getZ(), second->get_d2Z(j, k));
 
   return true;
 }

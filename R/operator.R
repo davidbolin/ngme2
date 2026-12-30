@@ -62,6 +62,7 @@ print.ngme_operator <- function(x, padding = 0, prefix = "Model type", ...) {
     ar1 = "AR(1)",
     arma = "ARMA",
     matern = "Matern",
+    field_scale = "Scaled field",
     tp = "Tensor product",
     bv = "Bivariate model",
     bv_matern = "Bivariate Matern model",
@@ -172,6 +173,10 @@ print.ngme_operator <- function(x, padding = 0, prefix = "Model type", ...) {
           cat(pad_add4_space, "theta_kappa = ", limited_format(theta_kappa, digits = 3), "\n", sep = " ")
         }
       }
+    },
+    field_scale = {
+      cat(pad_add4_space, "gamma = ", limited_format(gamma), "\n", sep = "")
+      print(operator, padding = padding + 4, prefix = "base")
     },
     tp = {
       print(operator$first, padding = padding + 4, prefix = "first")

@@ -158,8 +158,6 @@ generic_ns <- function(
     "B_theta_K should have names matching theta_K" = all(names(B_theta_K) %in% names(theta_K))
   )
 
-  # Process basis matrices for parameters
-  param_matrices <- list()
   for (theta_K_name in names(B_theta_K)) {
     B <- B_theta_K[[theta_K_name]]
     theta <- theta_K[[theta_K_name]]
@@ -168,22 +166,7 @@ generic_ns <- function(
     if (length(theta) > 1 && ncol(B) != length(theta)) {
       stop(sprintf("B_theta_K[[%s]] should have ncol matching length of theta_K[[%s]]", theta_K_name, theta_K_name))
     }
-
-    # Apply transformation to create parameter matrix
-    trans_type <- trans[[theta_K_name]]
-    transformed_value <- name2fun(trans_type)(B %*% theta)
-
-    if (trans_type %in% c("identity", "exp", "exp2", "exp4", "sqrt", "square", "log", "tanh")) {
-      # For element-wise transformations, create diagonal matrix
-      param_matrices[[theta_K_name]] <- Matrix::Diagonal(x = as.numeric(transformed_value))
-    } else {
-      # For other transformations (like tanh for correlations), create the matrix directly
-      param_matrices[[theta_K_name]] <- transformed_value
-    }
   }
-
-  # Combine parameters first, then fixed matrices
-  all_matrices <- c(param_matrices, matrices)
 
   # Create flat parameter vector and keep track of mappings
   flat_theta_K <- numeric(0)
@@ -346,11 +329,32 @@ generic_ns <- function(
     param_map = param_map,
     position = position,
     matrices = sapply(matrices, function(m) ngme_as_sparse(m)), # Store original matrices, not all_matrices
+    update_K = update_K,
     update_K_func = update_K,
-    symmetric = all(sapply(all_matrices, Matrix::isSymmetric)),
+    symmetric = generic_ns_symmetric(position, matrices, B_theta_K, length(theta_K)),
     zero_trace = zero_trace,
     param_name = param_name,
     param_trans = param_trans,
     ...
   )
+}
+
+# The trace solver needs symmetry for every iterate. Even when K0 is SPD
+# and D starts at I, K0 D need not be symmetric once the scale varies.
+generic_ns_symmetric <- function(position, matrices, bases, n_param) {
+  if (!all(vapply(matrices, Matrix::isSymmetric, logical(1)))) return(FALSE)
+
+  diagonal <- c(rep(TRUE, n_param), vapply(matrices, Matrix::isDiagonal, logical(1)))
+  terms <- Filter(function(term) !all(diagonal[term]), position)
+
+  # Constant parameter factors commute with every matrix. Keep their indices
+  # so a A B + b B A does not qualify when a and b are distinct coefficients.
+  constant <- all(vapply(bases, function(B) all(diff(as.matrix(B)) == 0), logical(1)))
+  key <- function(term) {
+    if (constant) term <- c(sort(term[term <= n_param]), term[term > n_param])
+    paste(term, collapse = ",")
+  }
+  # Transposition reverses symmetric factors. Count repeated terms too.
+  keys <- function(x) sort(vapply(x, key, character(1), USE.NAMES = FALSE))
+  identical(keys(terms), keys(lapply(terms, rev)))
 }

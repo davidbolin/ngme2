@@ -38,7 +38,11 @@
 #' @param n_burnin number of burnin
 #' @param test_idx a list of indices of the data (which data points to be predicted) (only for custom type)
 #' @param train_idx  a list of indices of the data (which data points to be used for re-sampling (not re-estimation)) (only for custom type)
-#' @param keep_pred logical, keep test information (pred_1, pred_2) in the return (as attributes), pred_1 and pred_2 are the prediction of the two chains
+#' @param keep_pred logical. Request the fold-wise means of the
+#'   linear predictor (\code{pred_1}, \code{pred_2}) and response
+#'   (\code{Y_1}, \code{Y_2}) as attributes. These come from the two halves of
+#'   a separate simulation on the original scale. They do not enter scoring
+#'   and are unchanged by \code{point_aggregation}.
 #' @param max_num_threads cap on OpenMP threads for the scoring passes. Fitting
 #'   sets this from \code{control_opt}, but scoring does not, so a session that only
 #'   cross-validates inherits one thread per core; several concurrent runs then
@@ -58,12 +62,26 @@
 #'   `"param_mean"` uses the fitted object directly (default), while
 #'   `"predictive_average"` computes predictions from each optimization chain
 #'   and averages at the predictive level.
-#' @return A list with components:
+#' @param point_aggregation how to combine the \code{N_sim} repetitions within
+#'   each fold and model replicate. The default \code{"mean_scores"} averages
+#'   the MAE and MSE of the individual repetitions. With \code{"pooled"}, each
+#'   held-out observation's predictive means are averaged across repetitions
+#'   before computing MAE and MSE. This removes the contribution of variation
+#'   between the simulated means to the average MSE. Both modes use the same
+#'   thinned draws from both halves of each simulation, after
+#'   \code{chain_combine}, \code{transform} and \code{metric}. Paired groups
+#'   are pooled component by component before computing Euclidean distances.
+#'   The modes agree when \code{N_sim = 1}.
+#' @return A list with two score tables.
 #'   \describe{
-#'     \item{mean.scores}{Mean of the \code{N_sim} estimates for MSE, MAE, CRPS,
-#'       and sCRPS.}
-#'     \item{sd.scores}{Standard deviation of the \code{N_sim} estimates for MSE,
-#'       MAE, CRPS, and sCRPS.}
+#'     \item{mean.scores}{MAE and MSE as specified by \code{point_aggregation}.
+#'       In both modes, CRPS and sCRPS use paired predictive draws within
+#'       each repetition and the resulting scores are averaged.}
+#'     \item{sd.scores}{Standard deviations of the individual repetition
+#'       scores (\code{NA} for one repetition), averaged over replicates
+#'       and folds as for \code{mean.scores}. In pooled mode these still
+#'       measure between-repetition variation in scores. They do not
+#'       estimate the standard error of the pooled scores.}
 #'   }
 #' @export
 cross_validation <- function(
@@ -91,10 +109,12 @@ cross_validation <- function(
     merge_groups = FALSE, # New parameter for merging bivariate groups
     merged_group_name = NULL, # New parameter for custom merged group name
     data = NULL,
-    chain_combine = c("param_mean", "predictive_average")
+    chain_combine = c("param_mean", "predictive_average"),
+    point_aggregation = c("mean_scores", "pooled")
     ) {
   if (!is.null(seed)) withr::local_preserve_seed()
   chain_combine <- match.arg(chain_combine)
+  pool <- match.arg(point_aggregation) == "pooled" && N_sim > 1L
   merge_replicates <- FALSE
 
   if (!requireNamespace("parallel", quietly = TRUE)) {
@@ -295,7 +315,8 @@ cross_validation <- function(
                     merged_group_name = merged_group_name,
                     chain_models = chain_models,
                     chain_combine = chain_combine,
-                    transform = transform[[idx]]
+                    transform = transform[[idx]],
+                    pool = pool
                   )
                   cv_message("In test batch ", i, ":")
                   cv_message_table(result$scores)
@@ -356,7 +377,8 @@ cross_validation <- function(
               merged_group_name = merged_group_name,
               chain_models = chain_models,
               chain_combine = chain_combine,
-              transform = transform[[idx]]
+              transform = transform[[idx]],
+              pool = pool
             )
             scores[[i]] <- result$scores
             sd_scores[[i]] <- result$sd_scores
@@ -867,7 +889,8 @@ compute_err_reps <- function(
     merged_group_name = NULL,
     chain_models = NULL,
     chain_combine = "param_mean",
-    transform = identity) {
+    transform = identity,
+    pool = FALSE) {
   test_idx <- sort(test_idx)
   stopifnot("Not a ngme object." = inherits(ngme, "ngme"))
   repls <- attr(ngme, "fit")$replicate
@@ -915,7 +938,8 @@ compute_err_reps <- function(
       merged_group_name = merged_group_name,
       ngme_chain_reps = ngme_chain_reps,
       chain_combine = chain_combine,
-      transform = transform
+      transform = transform,
+      pool = pool
     )
     scores[[n_scores]] <- result_1rep$mean_scores
     sd_scores[[n_scores]] <- result_1rep$sd_scores
@@ -968,7 +992,8 @@ compute_err_1rep <- function(
     merged_group_name = NULL,
     ngme_chain_reps = NULL,
     chain_combine = "param_mean",
-    transform = identity) {
+    transform = identity,
+    pool = FALSE) {
   stopifnot(
     "bool_<..>_idx should be a logical vector" =
       is.logical(bool_test_idx) && is.logical(bool_train_idx)
@@ -1024,9 +1049,13 @@ compute_err_1rep <- function(
 
   scores <- pred_1 <- pred_2 <- Y_1 <- Y_2 <- list()
 
+  # Select the same scorer for serial and parallel workers. The default
+  # and single-repetition paths only need the score tables.
+  score_fn <- if (pool) compute_scores_with_points else compute_scores
+
   if (parallel && requireNamespace("parallel", quietly = TRUE)) {
     scores <- parallel::mclapply(1:N_sim, function(nn) {
-      s <- compute_scores(
+      s <- score_fn(
         ngme_1rep, n_gibbs_samples, n_burnin, seed[[nn]], A_pred_block, noise_test_idx, y_data, group_data, X_pred, metric, thining_gap, merge_groups, merged_group_name, ngme_chain_reps, chain_combine, transform
       )
       s
@@ -1035,7 +1064,7 @@ compute_err_1rep <- function(
     for (nn in 1:N_sim) {
       tryCatch(
         {
-          scores[[nn]] <- compute_scores(
+          scores[[nn]] <- score_fn(
             ngme_1rep, n_gibbs_samples, n_burnin, seed[[nn]], A_pred_block,
             noise_test_idx, y_data, group_data, X_pred, metric, thining_gap, merge_groups, merged_group_name, ngme_chain_reps, chain_combine, transform
           )
@@ -1063,31 +1092,18 @@ compute_err_1rep <- function(
     Y_2 <- tmp$Y_N_2
   }
 
-  # Use the actual number of rows returned by scores instead of original group count
-  # This handles the case where merge_groups=TRUE reduces 2 groups to 1 result
-  # Reduce N_sim score frames to mean/sd. Factored out so the multi-transform
-  # case reuses exactly the same reduction, once per scale.
-  .reduce_scores <- function(sc) {
-    a <- array(unlist(sc), dim = c(nrow(sc[[1]]), ncol(sc[[1]]), length(sc)))
-    m <- apply(a, c(1, 2), mean)
-    v <- apply(a, c(1, 2), sd)
-    colnames(m) <- colnames(v) <- names(sc[[1]])
-    rownames(m) <- rownames(v) <- rownames(sc[[1]])
-    list(mean_scores = m, sd_scores = v)
-  }
-
   # With a list of transforms each element of `scores` is itself a named list
   # (one frame per scale); regroup by scale, then reduce each.
   if (is.list(scores[[1]]) && !is.data.frame(scores[[1]])) {
     nms <- names(scores[[1]])
-    per <- lapply(nms, function(k) .reduce_scores(lapply(scores, `[[`, k)))
+    per <- lapply(nms, function(k) reduce_cv_scores(lapply(scores, `[[`, k)))
     names(per) <- nms
     return(list(mean_scores = lapply(per, `[[`, "mean_scores"),
                 sd_scores   = lapply(per, `[[`, "sd_scores"),
                 Y_1 = Y_1, Y_2 = Y_2, pred_1 = pred_1, pred_2 = pred_2))
   }
 
-  red <- .reduce_scores(scores)
+  red <- reduce_cv_scores(scores)
   mean_array <- red$mean_scores
   sd_array <- red$sd_scores
 
@@ -1102,6 +1118,26 @@ compute_err_1rep <- function(
   )
 }
 
+# Reduce repetitions for one fold, model replicate and scoring scale.
+reduce_cv_scores <- function(sc) {
+  a <- array(unlist(sc), dim = c(nrow(sc[[1]]), ncol(sc[[1]]), length(sc)))
+  m <- apply(a, c(1, 2), mean)
+  v <- apply(a, c(1, 2), sd)
+  colnames(m) <- colnames(v) <- names(sc[[1]])
+  rownames(m) <- rownames(v) <- rownames(sc[[1]])
+
+  # Each repetition contributes the same number of retained draw pairs.
+  # Only replace the point losses when every repetition carries point means,
+  # leaving paired scores, error NAs, and all SDs intact.
+  points <- lapply(sc, attr, "point")
+  if (!is.null(points[[1]]) && all(!vapply(points, is.null, logical(1)))) {
+    pred <- Reduce(`+`, lapply(points, `[[`, "pred")) / length(points)
+    m[, c("MAE", "MSE")] <- cv_point_scores(
+      pred, points[[1]]$y, points[[1]]$group, points[[1]]$merged
+    )
+  }
+  list(mean_scores = m, sd_scores = v)
+}
 
 
 # questions:
@@ -1167,6 +1203,11 @@ collect_cv_chain_samples <- function(
 }
 
 
+compute_scores_with_points <- function(...) {
+  compute_scores(..., keep_point = TRUE)
+}
+
+
 # helper function to compute the scores
 compute_scores <- function(
     ngme_1rep,
@@ -1184,7 +1225,8 @@ compute_scores <- function(
     merged_group_name = NULL,
     ngme_chain_reps = NULL,
     chain_combine = "param_mean",
-    transform = identity) {
+    transform = identity,
+    keep_point = FALSE) {
   tryCatch(
     {
       n_obs <- nrow(X_pred)
@@ -1276,7 +1318,8 @@ compute_scores <- function(
         merge_groups = merge_groups,
         merged_group_name = merged_group_name,
         metric = metric,
-        transform = transform
+        transform = transform,
+        keep_point = keep_point
       )
     },
     error = function(e) {
@@ -1365,6 +1408,20 @@ compute_pred_N <- function(
 
 
 
+# Point losses for one simulation or for its pooled counterpart. Paired
+# observations are matched in order within each group, as for the draw pairs.
+cv_point_scores <- function(pred, y, group, merged) {
+  errors <- split(pred - y, group)
+  if (merged) {
+    d2 <- errors[[1]]^2 + errors[[2]]^2
+    return(cbind(MAE = mean(sqrt(d2)), MSE = mean(d2)))
+  }
+  cbind(
+    MAE = vapply(errors, function(e) mean(abs(e)), numeric(1)),
+    MSE = vapply(errors, function(e) mean(e^2), numeric(1))
+  )
+}
+
 #' Compute the scores given the prediction
 #'
 #' @param Y_N_1_thin posterior predictive draws (rows = observations, columns = samples)
@@ -1379,13 +1436,16 @@ compute_pred_N <- function(
 #'   posterior draw before scoring, so the scores are on the transformed scale.
 #'   Applied before `metric`: `transform` changes the scale of each value,
 #'   `metric` combines values across groups, and the two compose in that order.
+#' @param keep_point retain the predictive mean, observations and grouping
+#'   on the scoring scale for pooling across repetitions.
 compute_score_given_pred <- function(
     Y_N_1_thin, Y_N_2_thin,
     y_data, group_data,
     merge_groups = FALSE,
     merged_group_name = NULL,
     metric = NULL,
-    transform = identity) {
+    transform = identity,
+    keep_point = FALSE) {
   # Scale first, then aggregate. Scoring on a transformed scale means scoring
   # transform(y) against transform(draw) for every draw.
   # A list of transforms scores the same draws on several scales.
@@ -1394,7 +1454,8 @@ compute_score_given_pred <- function(
       compute_score_given_pred(Y_N_1_thin, Y_N_2_thin, y_data, group_data,
                                merge_groups = merge_groups,
                                merged_group_name = merged_group_name,
-                               metric = metric, transform = tf)))
+                               metric = metric, transform = tf,
+                               keep_point = keep_point)))
   }
   if (!identical(transform, identity)) {
     if (!is.function(transform)) stop("`transform` must be a function.")
@@ -1426,15 +1487,9 @@ compute_score_given_pred <- function(
       # This ensures consistent return structure
     } else {
       # Organize data by groups
-      pred_group1 <- pred[group1_idx]
-      pred_group2 <- pred[group2_idx]
       y_data_group1 <- y_data[group1_idx]
       y_data_group2 <- y_data[group2_idx]
-
-      # Compute vector-based metrics
-      # MAE as Euclidean distance, MSE as squared Euclidean distance
-      vec_mae <- sqrt((pred_group1 - y_data_group1)^2 + (pred_group2 - y_data_group2)^2)
-      vec_mse <- (pred_group1 - y_data_group1)^2 + (pred_group2 - y_data_group2)^2
+      point_scores <- cv_point_scores(pred, y_data, group_data, merged = TRUE)
 
       # For CRPS and sCRPS, we need to work with the simulation arrays
       n_thin <- ncol(Y_N_1_thin)
@@ -1465,8 +1520,7 @@ compute_score_given_pred <- function(
 
       # Create merged results
       scores <- data.frame(
-        MAE = mean(vec_mae),
-        MSE = mean(vec_mse),
+        point_scores,
         neg.CRPS = -mean(CRPS_thin),
         neg.sCRPS = -mean(sCRPS_thin)
       )
@@ -1478,6 +1532,9 @@ compute_score_given_pred <- function(
         rownames(scores) <- paste(groups, collapse = "_")
       }
 
+      if (keep_point) {
+        attr(scores, "point") <- list(pred = pred, y = y_data, group = group_data, merged = TRUE)
+      }
       return(scores)
     }
   }
@@ -1498,8 +1555,7 @@ compute_score_given_pred <- function(
   }
 
   # compute MSE, MAE, CRPS, sCRPS within each group
-  pred_each_group <- split(pred, group_data)
-  y_data_each_group <- split(y_data, group_data)
+  point_scores <- cv_point_scores(pred, y_data, group_data, merged = FALSE)
 
   denom <- pmax(E_sim_sim_thin, .Machine$double.eps)
   CRPS_thin <- split(0.5 * denom - E_sim_data_thin, group_data)
@@ -1508,20 +1564,15 @@ compute_score_given_pred <- function(
     group_data
   )
 
-  # Compute MAE and MSE within each group
-  MAE <- MSE <- double(length(pred_each_group))
-  for (j in seq_along(pred_each_group)) {
-    MAE[[j]] <- mean(abs(pred_each_group[[j]] - y_data_each_group[[j]]))
-    MSE[[j]] <- mean((pred_each_group[[j]] - y_data_each_group[[j]])^2)
-  }
-
   scores <- data.frame(
-    MAE = MAE,
-    MSE = MSE,
+    point_scores,
     neg.CRPS = -sapply(CRPS_thin, mean), # mean over 1:n_obs_test within each group
     neg.sCRPS = -sapply(sCRPS_thin, mean) # same
   )
 
+  if (keep_point) {
+    attr(scores, "point") <- list(pred = pred, y = y_data, group = group_data, merged = FALSE)
+  }
   scores
 }
 

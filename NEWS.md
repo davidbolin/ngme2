@@ -36,6 +36,10 @@
   folds, replicates, simulations, fitted chains and `keep_pred`, and return
   `keep_pred` draws from parallel workers. Fixed seeds preserve the original
   splits while producing new Monte Carlo draws.
+* Use `cross_validation(point_aggregation = "pooled")` to average predictive
+  means across `N_sim` repetitions before computing MAE and MSE. The default
+  still averages the scores. Both modes retain the per-repetition score SDs
+  and the same paired-draw CRPS and sCRPS estimates.
 
 # ngme2 1.0.2
 

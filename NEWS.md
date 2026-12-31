@@ -32,6 +32,10 @@
   noise the bound is `nu_lower_bound + 10000`.
 * Report clipped updates per chain in `attr(fit, "clipped_steps")`, even
   when trajectory storage is disabled.
+* Separate `cross_validation()` sampling and measurement-noise seeds across
+  folds, replicates, simulations, fitted chains and `keep_pred`, and return
+  `keep_pred` draws from parallel workers. Fixed seeds preserve the original
+  splits while producing new Monte Carlo draws.
 
 # ngme2 1.0.2
 

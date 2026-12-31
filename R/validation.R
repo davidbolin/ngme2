@@ -311,10 +311,10 @@ cross_validation <- function(
           )
 
           if (keep_pred) {
-            pred_1 <- lapply(ret, `[[`, "pred_1")
-            pred_2 <- lapply(ret, `[[`, "pred_2")
-            Y_1 <- lapply(ret, `[[`, "Y_1")
-            Y_2 <- lapply(ret, `[[`, "Y_2")
+            pred_1 <- lapply(ret, function(x) if (is.list(x)) x$pred_1)
+            pred_2 <- lapply(ret, function(x) if (is.list(x)) x$pred_2)
+            Y_1 <- lapply(ret, function(x) if (is.list(x)) x$Y_1)
+            Y_2 <- lapply(ret, function(x) if (is.list(x)) x$Y_2)
           }
 
           # Filter out NULL results
@@ -807,13 +807,14 @@ compute_err_merged_reps <- function(
   ret <- merge_replicates(ngme, train_idx, test_idx)
   merged_rep <- ret$merged_rep
 
+  rep_seed <- Filter(Negate(is.null), seed)[[1L]]
   scores <- list()
   for (sim_n in 1:N_sim) {
     scores[[sim_n]] <- compute_scores(
       merged_rep,
       n_gibbs_samples,
       n_burnin,
-      seed[[1]][[sim_n]],
+      rep_seed[[sim_n]],
       ret$test_A_block,
       ret$test_noise,
       ret$test_Y,

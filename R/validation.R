@@ -9,9 +9,13 @@
 #' loo is leave-one-out,
 #' lpo is leave-percent-out, provide \code{percent} from 1 to 100
 #' custom is user-defined group, provide \code{target} and \code{data}
-#' @param seed random seed. If \code{NULL} (the default), a seed is drawn
-#'   from the current R random number stream, so \code{set.seed()} makes the
-#'   result reproducible.
+#' @param seed Random seed for splitting and prediction. With \code{NULL}
+#'   (the default), \code{set.seed()} controls both. Folds, replicates,
+#'   simulations and fitted chains get distinct sampling seeds. The two sets
+#'   of measurement errors and the extra \code{keep_pred} draws use separate
+#'   seeds. Models compared together share seeds at matching positions,
+#'   regardless of model order or parallel execution. Adding a model that
+#'   requires more seeds can change the draws.
 #' @param N_sim integer, number of simulations (e.g., estimate MAE, MSE, .. N times)
 #' @param k integer (only for k-fold type)
 #' @param print print information during computation
@@ -89,6 +93,7 @@ cross_validation <- function(
     data = NULL,
     chain_combine = c("param_mean", "predictive_average")
     ) {
+  if (!is.null(seed)) withr::local_preserve_seed()
   chain_combine <- match.arg(chain_combine)
   merge_replicates <- FALSE
 
@@ -170,7 +175,13 @@ cross_validation <- function(
   n_data <- attr(ngme[[1]], "fit")$n_data
   if (is.null(n_data)) stop("Please provide ngme object or a list of ngme object")
 
-  if (!is.null(seed)) set.seed(seed)
+  if (!is.null(seed)) {
+    # Preserve the original splits for all valid integer seeds.
+    seed <- as.numeric(seed)[1L]
+    if (!is.finite(seed)) stop("seed must be a finite number.", call. = FALSE)
+    if (abs(seed) > .Machine$integer.max) seed <- seed %% .Machine$integer.max
+    set.seed(seed)
+  }
   stopifnot(
     "type should be in c('k-fold', 'loo', 'lpo', 'custom')" = type %in% c("k-fold", "loo", "lpo", "custom")
   )
@@ -212,6 +223,15 @@ cross_validation <- function(
       "test_idx and train_idx should be of same length" = length(test_idx) == length(train_idx)
     )
   }
+
+  # Allocate once after splitting, before forking. Keep simulate()'s internal
+  # set.seed() calls from deciding the caller's next random draw.
+  fold_seeds <- cv_seed_plan(
+    ngme, test_idx, N_sim, n_gibbs_samples, thining_gap,
+    n_chains = max(1, lengths(ngme_chain_sets))
+  )
+  if (is.null(seed)) withr::local_preserve_seed()
+
   # Alternative. do not distinguish between replicates?
   # But the internal mesh may not be the same for each replicate....
 
@@ -265,7 +285,7 @@ cross_validation <- function(
                     N_sim = N_sim,
                     n_gibbs_samples = n_gibbs_samples,
                     n_burnin = n_burnin,
-                    seed = seed,
+                    seed = fold_seeds[[i]],
                     keep_pred = keep_pred,
                     parallel = TRUE,
                     metric = metric[[idx]],
@@ -287,8 +307,15 @@ cross_validation <- function(
                 }
               )
             },
-            mc.cores = cores_layer1
+            mc.set.seed = FALSE, mc.cores = cores_layer1
           )
+
+          if (keep_pred) {
+            pred_1 <- lapply(ret, function(x) if (is.list(x)) x$pred_1)
+            pred_2 <- lapply(ret, function(x) if (is.list(x)) x$pred_2)
+            Y_1 <- lapply(ret, function(x) if (is.list(x)) x$Y_1)
+            Y_2 <- lapply(ret, function(x) if (is.list(x)) x$Y_2)
+          }
 
           # Filter out NULL results
           ret <- ret[!sapply(ret, is.null)]
@@ -320,7 +347,7 @@ cross_validation <- function(
               N_sim = N_sim,
               n_gibbs_samples = n_gibbs_samples,
               n_burnin = n_burnin,
-              seed = seed,
+              seed = fold_seeds[[i]],
               keep_pred = keep_pred,
               parallel = FALSE,
               metric = metric[[idx]],
@@ -414,6 +441,75 @@ cross_validation <- function(
       Y_2 = Y_2
     )
   }
+}
+
+
+# Share seeds by position across compared models. Reserve the largest ranges
+# needed at each position, including for the second half of the noise draws
+# when models have different numbers of fitted chains.
+cv_seed_plan <- function(models, test_idx, N_sim, n_gibbs_samples, thining_gap,
+                         n_chains) {
+  blocks <- lapply(models, `[[`, "replicates")
+  n_reps <- max(lengths(blocks))
+  blocks <- do.call(c, unname(blocks))
+  repls <- lapply(models, function(m) attr(m, "fit")$replicate)
+  correlated <- any(vapply(blocks, function(r) isTRUE(r$noise$corr_measurement),
+                           logical(1)))
+  widths <- lapply(test_idx, function(idx) {
+    n <- Reduce(pmax, lapply(repls, function(r) tabulate(r[idx], nbins = n_reps)))
+    # simulate.ngme_noise adds 1, then the row index for correlated noise.
+    # Allow both kinds of noise in a comparison, skipping empty replicates.
+    if (correlated) n + (n > 0) else pmin(n, 1L)
+  })
+
+  # Reserve the last slot for keep_pred even when it is off, so requesting
+  # predictions leaves all scoring draws unchanged.
+  chains <- c(rep(n_chains, N_sim), 1)
+  n_thin <- ceiling(n_gibbs_samples * n_chains / (thining_gap + 1))
+  draws <- c(rep(n_thin, N_sim), n_gibbs_samples)
+
+  # BlockModel seeds latent j with block_seed + 1000 * j. Pack up to
+  # 1000 block seeds together, then skip all their latent seed ranges.
+  n_latent <- max(vapply(blocks, function(r) length(r$models), integer(1)))
+  n_blocks <- sum(vapply(widths, function(n) sum(n > 0), numeric(1))) * sum(chains)
+  block_span <- n_blocks + ceiling(n_blocks / 1000) * 1000 * n_latent
+
+  # Use doubles for offsets and leave room for the entire plan, including
+  # the last measurement seed. Never wrap into an already allocated range.
+  noise_span <- sum(vapply(widths, sum, numeric(1))) * 2 * sum(draws)
+  room <- .Machine$integer.max - block_span - noise_span
+  if (room < 1) stop("Too many CV draws for distinct integer seeds.", call. = FALSE)
+  base <- as.double(sample.int(room, 1L))
+  block <- 0
+  noise <- base + block_span
+
+  plan <- vector("list", length(test_idx))
+  for (fold in seq_along(test_idx)) {
+    width <- widths[[fold]]
+    fold_seeds <- vector("list", n_reps)
+    for (i in which(width > 0)) {
+      seeds <- vector("list", length(chains))
+      for (j in seq_along(chains)) {
+        id <- block + seq_len(chains[j]) - 1
+        seeds[[j]] <- list(
+          block = base + id + (id %/% 1000) * 1000 * n_latent,
+          noise = noise + c(0, draws[j] * width[i]),
+          stride = width[i]
+        )
+        block <- block + chains[j]
+        noise <- noise + 2 * draws[j] * width[i]
+      }
+      fold_seeds[[i]] <- seeds
+    }
+    plan[[fold]] <- fold_seeds
+  }
+  plan
+}
+
+
+cv_noise_seeds <- function(seed, n_draws) {
+  offset <- (seq_len(n_draws) - 1) * seed$stride
+  cbind(seed$noise[1] + offset, seed$noise[2] + offset)
 }
 
 
@@ -695,7 +791,6 @@ compute_err_merged_reps <- function(
     merged_group_name = NULL,
     chain_models = NULL,
     chain_combine = "param_mean") {
-  if (is.null(seed)) seed <- ngme_random_seed()
   stopifnot("Not a ngme object." = inherits(ngme, "ngme"))
 
   test_idx <- sort(test_idx)
@@ -712,13 +807,14 @@ compute_err_merged_reps <- function(
   ret <- merge_replicates(ngme, train_idx, test_idx)
   merged_rep <- ret$merged_rep
 
+  rep_seed <- Filter(Negate(is.null), seed)[[1L]]
   scores <- list()
   for (sim_n in 1:N_sim) {
     scores[[sim_n]] <- compute_scores(
       merged_rep,
       n_gibbs_samples,
       n_burnin,
-      seed + sim_n,
+      rep_seed[[sim_n]],
       ret$test_A_block,
       ret$test_noise,
       ret$test_Y,
@@ -809,7 +905,7 @@ compute_err_reps <- function(
       N_sim = N_sim,
       n_gibbs_samples = n_gibbs_samples,
       n_burnin = n_burnin,
-      seed = seed,
+      seed = seed[[i]],
       keep_pred = keep_pred,
       parallel = parallel,
       metric = metric,
@@ -926,23 +1022,21 @@ compute_err_1rep <- function(
   # extract A and cbind!
   A_pred_block <- Reduce(cbind, x = A_preds)
 
-  if (is.null(seed)) seed <- ngme_random_seed()
-
   scores <- pred_1 <- pred_2 <- Y_1 <- Y_2 <- list()
 
   if (parallel && requireNamespace("parallel", quietly = TRUE)) {
     scores <- parallel::mclapply(1:N_sim, function(nn) {
       s <- compute_scores(
-        ngme_1rep, n_gibbs_samples, n_burnin, seed + nn, A_pred_block, noise_test_idx, y_data, group_data, X_pred, metric, thining_gap, merge_groups, merged_group_name, ngme_chain_reps, chain_combine, transform
+        ngme_1rep, n_gibbs_samples, n_burnin, seed[[nn]], A_pred_block, noise_test_idx, y_data, group_data, X_pred, metric, thining_gap, merge_groups, merged_group_name, ngme_chain_reps, chain_combine, transform
       )
       s
-    }, mc.cores = num_cores)
+    }, mc.set.seed = FALSE, mc.cores = num_cores)
   } else {
     for (nn in 1:N_sim) {
       tryCatch(
         {
           scores[[nn]] <- compute_scores(
-            ngme_1rep, n_gibbs_samples, n_burnin, seed + nn, A_pred_block,
+            ngme_1rep, n_gibbs_samples, n_burnin, seed[[nn]], A_pred_block,
             noise_test_idx, y_data, group_data, X_pred, metric, thining_gap, merge_groups, merged_group_name, ngme_chain_reps, chain_combine, transform
           )
         },
@@ -961,7 +1055,7 @@ compute_err_1rep <- function(
   # compute extra pred_N?
   if (keep_pred) {
     tmp <- compute_pred_N(
-      ngme_1rep, n_gibbs_samples, n_burnin, seed, A_pred_block, noise_test_idx, y_data, group_data, X_pred
+      ngme_1rep, n_gibbs_samples, n_burnin, seed[[N_sim + 1]], A_pred_block, noise_test_idx, y_data, group_data, X_pred
     )
     pred_1 <- tmp$pred_N_1
     pred_2 <- tmp$pred_N_2
@@ -1030,7 +1124,7 @@ collect_cv_chain_samples <- function(
     ngme_chain_reps,
     n_gibbs_samples,
     n_burnin,
-    seed_int,
+    block_seeds,
     X_pred) {
   Ws_block <- list()
   W2s_block <- list()
@@ -1047,7 +1141,7 @@ collect_cv_chain_samples <- function(
       n = n_gibbs_samples * 2,
       n_burnin = n_burnin,
       posterior = TRUE,
-      seed = seed_int + ci - 1L
+      seed = block_seeds[[ci]]
     )
     Ws <- Ws_result[["W"]]
 
@@ -1093,7 +1187,6 @@ compute_scores <- function(
     transform = identity) {
   tryCatch(
     {
-      seed_int <- as.integer(abs(seed) %% 2147483647)
       n_obs <- nrow(X_pred)
       has_models <- length(ngme_1rep$models) > 0
       use_chain_average <- chain_combine == "predictive_average" &&
@@ -1105,7 +1198,7 @@ compute_scores <- function(
           ngme_chain_reps = ngme_chain_reps,
           n_gibbs_samples = n_gibbs_samples,
           n_burnin = n_burnin,
-          seed_int = seed_int,
+          block_seeds = seed$block,
           X_pred = X_pred
         )
 
@@ -1136,7 +1229,7 @@ compute_scores <- function(
           n = n_gibbs_samples * 2,
           n_burnin = n_burnin,
           posterior = TRUE,
-          seed = seed_int
+          seed = seed$block[[1]]
         )
         Ws <- Ws_result[["W"]]
 
@@ -1169,10 +1262,9 @@ compute_scores <- function(
       }
 
       n_thin <- ncol(pred_N_1_thin)
-      seed_group_1 <- seed_int + seq_len(n_thin)
-      seed_group_2 <- seed_int + seq_len(n_thin) + n_thin
-      mn_N_1 <- sapply(seq_len(n_thin), function(x) simulate(test_noise, seed = seed_group_1[x])[[1]])
-      mn_N_2 <- sapply(seq_len(n_thin), function(x) simulate(test_noise, seed = seed_group_2[x])[[1]])
+      noise_seeds <- cv_noise_seeds(seed, n_thin)
+      mn_N_1 <- sapply(noise_seeds[, 1], function(s) simulate(test_noise, seed = s)[[1]])
+      mn_N_2 <- sapply(noise_seeds[, 2], function(s) simulate(test_noise, seed = s)[[1]])
 
       Y_N_1_thin <- pred_N_1_thin + mn_N_1
       Y_N_2_thin <- pred_N_2_thin + mn_N_2
@@ -1212,7 +1304,6 @@ compute_scores <- function(
 # helper function to generate predictions and simulate Y
 compute_pred_N <- function(
     ngme_1rep, n_gibbs_samples, n_burnin, seed, A_pred_block, noise_test_idx, y_data, group_data, X_pred) {
-  seed_int <- as.integer(abs(seed) %% 2147483647)
   test_noise <- noise_test_idx
 
   Ws <- sampling_cpp(
@@ -1220,7 +1311,7 @@ compute_pred_N <- function(
     n = n_gibbs_samples * 2,
     n_burnin = n_burnin,
     posterior = TRUE,
-    seed = seed_int
+    seed = seed$block[[1]]
   )[["W"]]
   # )[["cond_W"]]
 
@@ -1256,10 +1347,9 @@ compute_pred_N <- function(
 
   # simulate measurement noise
   n_thin <- ncol(pred_N_1)
-  seed_group_1 <- seed_int + 1:n_thin
-  seed_group_2 <- seed_int + 1:n_thin + n_thin
-  mn_N_1 <- sapply(1:n_thin, function(x) simulate(test_noise, seed = seed_group_1[x])[[1]])
-  mn_N_2 <- sapply(1:n_thin, function(x) simulate(test_noise, seed = seed_group_2[x])[[1]])
+  noise_seeds <- cv_noise_seeds(seed, n_thin)
+  mn_N_1 <- sapply(noise_seeds[, 1], function(s) simulate(test_noise, seed = s)[[1]])
+  mn_N_2 <- sapply(noise_seeds[, 2], function(s) simulate(test_noise, seed = s)[[1]])
 
   # simulate y
   Y_N_1 <- pred_N_1 + mn_N_1

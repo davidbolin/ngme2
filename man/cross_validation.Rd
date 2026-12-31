@@ -42,9 +42,13 @@ loo is leave-one-out,
 lpo is leave-percent-out, provide \code{percent} from 1 to 100
 custom is user-defined group, provide \code{target} and \code{data}}
 
-\item{seed}{random seed. If \code{NULL} (the default), a seed is drawn
-from the current R random number stream, so \code{set.seed()} makes the
-result reproducible.}
+\item{seed}{Random seed for splitting and prediction. With \code{NULL}
+(the default), \code{set.seed()} controls both. Folds, replicates,
+simulations and fitted chains get distinct sampling seeds. The two sets
+of measurement errors and the extra \code{keep_pred} draws use separate
+seeds. Models compared together share seeds at matching positions,
+regardless of model order or parallel execution. Adding a model that
+requires more seeds can change the draws.}
 
 \item{print}{print information during computation}
 

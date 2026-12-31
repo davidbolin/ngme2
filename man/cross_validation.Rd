@@ -30,7 +30,8 @@ cross_validation(
   merge_groups = FALSE,
   merged_group_name = NULL,
   data = NULL,
-  chain_combine = c("param_mean", "predictive_average")
+  chain_combine = c("param_mean", "predictive_average"),
+  point_aggregation = c("mean_scores", "pooled")
 )
 }
 \arguments{
@@ -79,7 +80,11 @@ to the observations and to every posterior draw.}
 
 \item{train_idx}{a list of indices of the data (which data points to be used for re-sampling (not re-estimation)) (only for custom type)}
 
-\item{keep_pred}{logical, keep test information (pred_1, pred_2) in the return (as attributes), pred_1 and pred_2 are the prediction of the two chains}
+\item{keep_pred}{logical. In serial runs, keep the fold-wise means of the
+linear predictor (\code{pred_1}, \code{pred_2}) and response
+(\code{Y_1}, \code{Y_2}) as attributes. These come from the two halves of
+a separate simulation on the original scale. They do not enter scoring
+and are unchanged by \code{point_aggregation}.}
 
 \item{parallel}{logical, run in parallel mode}
 
@@ -108,14 +113,29 @@ while reusing fitted parameters from `ngme`.}
 `"param_mean"` uses the fitted object directly (default), while
 `"predictive_average"` computes predictions from each optimization chain
 and averages at the predictive level.}
+
+\item{point_aggregation}{how to combine the \code{N_sim} repetitions within
+each fold and model replicate. The default \code{"mean_scores"} averages
+the MAE and MSE of the individual repetitions. With \code{"pooled"}, each
+held-out observation's predictive means are averaged across repetitions
+before computing MAE and MSE. This removes the contribution of variation
+between the simulated means to the average MSE. Both modes use the same
+thinned draws from both halves of each simulation, after
+\code{chain_combine}, \code{transform} and \code{metric}. Paired groups
+are pooled component by component before computing Euclidean distances.
+The modes agree when \code{N_sim = 1}.}
 }
 \value{
-A list with components:
+A list with two score tables.
   \describe{
-    \item{mean.scores}{Mean of the \code{N_sim} estimates for MSE, MAE, CRPS,
-      and sCRPS.}
-    \item{sd.scores}{Standard deviation of the \code{N_sim} estimates for MSE,
-      MAE, CRPS, and sCRPS.}
+    \item{mean.scores}{MAE and MSE as specified by \code{point_aggregation}.
+      In both modes, CRPS and sCRPS use paired predictive draws within
+      each repetition and the resulting scores are averaged.}
+    \item{sd.scores}{Standard deviations of the individual repetition
+      scores (\code{NA} for one repetition), averaged over replicates
+      and folds as for \code{mean.scores}. In pooled mode these still
+      measure between-repetition variation in scores. They do not
+      estimate the standard error of the pooled scores.}
   }
 }
 \description{

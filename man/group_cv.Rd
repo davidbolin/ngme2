@@ -40,7 +40,8 @@ group_cv(
   min_ess = 100,
   khat_threshold = 0.7,
   n_draw_out = 0L,
-  r_eff = TRUE
+  r_eff = TRUE,
+  point_aggregation = c("mean_scores", "pooled")
 )
 }
 \arguments{
@@ -186,6 +187,10 @@ for plotting it against what [cross_validation()] simulates.}
 \item{r_eff}{logical; correct the effective sample size for the
 autocorrelation of the chain. Leave this on: the weight-based ESS alone
 assumes independent draws and will call a group reliable when it is not.}
+
+\item{point_aggregation}{accepted for compatibility with
+\code{cross_validation()} and reported as ignored. This function
+always scores one predictive mean per held-out observation.}
 }
 \value{
 An object of class `ngme_group_cv`: a data frame with one row per

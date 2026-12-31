@@ -12,7 +12,8 @@ compute_score_given_pred(
   merge_groups = FALSE,
   merged_group_name = NULL,
   metric = NULL,
-  transform = identity
+  transform = identity,
+  keep_point = FALSE
 )
 }
 \arguments{
@@ -35,6 +36,9 @@ combine them into a vector-valued score}
 posterior draw before scoring, so the scores are on the transformed scale.
 Applied before `metric`: `transform` changes the scale of each value,
 `metric` combines values across groups, and the two compose in that order.}
+
+\item{keep_point}{retain the predictive mean, observations and grouping
+on the scoring scale for pooling across repetitions.}
 }
 \description{
 Compute the scores given the prediction

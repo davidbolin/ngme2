@@ -65,6 +65,9 @@
 #'   **ignored.** Parallelism happens inside C++ across folds and replicates --
 #'   see `num_threads` -- so there are no nested worker pools to configure, and
 #'   there is one chain rather than several to thin or combine.
+#' @param point_aggregation accepted for compatibility with
+#'   \code{cross_validation()} and reported as ignored. This function
+#'   always scores one predictive mean per held-out observation.
 #' @param max_num_threads accepted as a synonym for `num_threads`.
 #' @param merge_groups,merged_group_name,data **not supported.** Paired splits
 #'   for grouped data; use [cross_validation()].
@@ -200,7 +203,8 @@ group_cv <- function(
     min_ess = 100,
     khat_threshold = 0.7,
     n_draw_out = 0L,
-    r_eff = TRUE) {
+    r_eff = TRUE,
+    point_aggregation = c("mean_scores", "pooled")) {
   type <- match.arg(type)
   method <- match.arg(method)
   if (is.null(seed)) seed <- ngme_random_seed()
@@ -229,7 +233,8 @@ group_cv <- function(
     if (!missing(cores_layer2)) "cores_layer2",
     if (!is.null(merged_group_name)) "merged_group_name",
     if (!is.null(data)) "data",
-    if (!missing(chain_combine)) "chain_combine")
+    if (!missing(chain_combine)) "chain_combine",
+    if (!missing(point_aggregation)) "point_aggregation")
   if (length(ignored) && isTRUE(print))
     warning("group_cv() ignores ", paste(ignored, collapse = ", "),
             ": it draws once and parallelises inside C++ (see `num_threads`), ",

@@ -32,6 +32,10 @@
   noise the bound is `nu_lower_bound + 10000`.
 * Report clipped updates per chain in `attr(fit, "clipped_steps")`, even
   when trajectory storage is disabled.
+* Use `cross_validation(point_aggregation = "pooled")` to average predictive
+  means across `N_sim` repetitions before computing MAE and MSE. The default
+  still averages the scores. Both modes retain the per-repetition score SDs
+  and the same paired-draw CRPS and sCRPS estimates.
 
 # ngme2 1.0.2
 

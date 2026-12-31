@@ -32,6 +32,10 @@
   noise the bound is `nu_lower_bound + 10000`.
 * Report clipped updates per chain in `attr(fit, "clipped_steps")`, even
   when trajectory storage is disabled.
+* Separate `cross_validation()` sampling and measurement-noise seeds across
+  folds, replicates, simulations, fitted chains and `keep_pred`, and return
+  `keep_pred` draws from parallel workers. Fixed seeds preserve the original
+  splits while producing new Monte Carlo draws.
 * Use `cross_validation(point_aggregation = "pooled")` to average predictive
   means across `N_sim` repetitions before computing MAE and MSE. The default
   still averages the scores. Both modes retain the per-repetition score SDs

@@ -135,3 +135,18 @@ test_that("pooling stays within folds and replicates for paired observations", {
   expect_identical(merged, cv(merge_groups = TRUE, parallel = TRUE,
                               cores_layer1 = 1, cores_layer2 = 1))
 })
+
+test_that("pooling keeps NA without warning when a repetition fails", {
+  y <- c(1, 2)
+  group <- factor(c("A", "B"))
+  ok <- ngme2:::compute_score_given_pred(
+    matrix(c(2, 3)), matrix(c(2, 3)), y, group, keep_point = TRUE
+  )
+  failed <- matrix(
+    NA_real_, nrow = 2, ncol = 4,
+    dimnames = list(c("A", "B"), c("MAE", "MSE", "neg.CRPS", "neg.sCRPS"))
+  )
+  expect_no_warning(reduced <- ngme2:::reduce_cv_scores(list(ok, failed)))
+  expect_true(all(is.na(reduced$mean_scores[, c("MAE", "MSE")])))
+  expect_false(any(is.nan(reduced$mean_scores[, c("MAE", "MSE")])))
+})

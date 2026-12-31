@@ -80,7 +80,7 @@ to the observations and to every posterior draw.}
 
 \item{train_idx}{a list of indices of the data (which data points to be used for re-sampling (not re-estimation)) (only for custom type)}
 
-\item{keep_pred}{logical. In serial runs, keep the fold-wise means of the
+\item{keep_pred}{logical. Request the fold-wise means of the
 linear predictor (\code{pred_1}, \code{pred_2}) and response
 (\code{Y_1}, \code{Y_2}) as attributes. These come from the two halves of
 a separate simulation on the original scale. They do not enter scoring

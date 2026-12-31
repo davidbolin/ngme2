@@ -34,7 +34,7 @@
 #' @param n_burnin number of burnin
 #' @param test_idx a list of indices of the data (which data points to be predicted) (only for custom type)
 #' @param train_idx  a list of indices of the data (which data points to be used for re-sampling (not re-estimation)) (only for custom type)
-#' @param keep_pred logical. In serial runs, keep the fold-wise means of the
+#' @param keep_pred logical. Request the fold-wise means of the
 #'   linear predictor (\code{pred_1}, \code{pred_2}) and response
 #'   (\code{Y_1}, \code{Y_2}) as attributes. These come from the two halves of
 #'   a separate simulation on the original scale. They do not enter scoring
@@ -955,11 +955,14 @@ compute_err_1rep <- function(
 
   scores <- pred_1 <- pred_2 <- Y_1 <- Y_2 <- list()
 
+  # Select the same scorer for serial and parallel workers. The default
+  # and single-repetition paths only need the score tables.
+  if (pool) compute_scores <- compute_scores_with_points
+
   if (parallel && requireNamespace("parallel", quietly = TRUE)) {
     scores <- parallel::mclapply(1:N_sim, function(nn) {
       s <- compute_scores(
-        ngme_1rep, n_gibbs_samples, n_burnin, seed + nn, A_pred_block, noise_test_idx, y_data, group_data, X_pred, metric, thining_gap, merge_groups, merged_group_name, ngme_chain_reps, chain_combine, transform,
-        keep_point = pool
+        ngme_1rep, n_gibbs_samples, n_burnin, seed + nn, A_pred_block, noise_test_idx, y_data, group_data, X_pred, metric, thining_gap, merge_groups, merged_group_name, ngme_chain_reps, chain_combine, transform
       )
       s
     }, mc.cores = num_cores)
@@ -969,8 +972,7 @@ compute_err_1rep <- function(
         {
           scores[[nn]] <- compute_scores(
             ngme_1rep, n_gibbs_samples, n_burnin, seed + nn, A_pred_block,
-            noise_test_idx, y_data, group_data, X_pred, metric, thining_gap, merge_groups, merged_group_name, ngme_chain_reps, chain_combine, transform,
-            keep_point = pool
+            noise_test_idx, y_data, group_data, X_pred, metric, thining_gap, merge_groups, merged_group_name, ngme_chain_reps, chain_combine, transform
           )
         },
         error = function(e) {
@@ -1102,6 +1104,11 @@ collect_cv_chain_samples <- function(
     chain_idx_2 = chain_idx_2,
     fe_by_chain = fe_by_chain
   )
+}
+
+
+compute_scores_with_points <- function(...) {
+  compute_scores(..., keep_point = TRUE)
 }
 
 
